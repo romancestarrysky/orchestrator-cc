@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Compute mean of numeric columns in /tmp/sample.csv and print a Markdown table."""
+
+import csv
+from pathlib import Path
+
+CSV_PATH = Path("/tmp/sample.csv")
+
+
+def collect_numeric_values(reader):
+    """Walk the CSV reader, keeping only cells that parse as floats.
+
+    Returns a dict mapping column name -> list of float values.
+    """
+    columns = {}
+    for row in reader:
+        for key, raw in row.items():
+            if raw is None:
+                continue
+            text = raw.strip()
+            if not text:
+                continue
+            try:
+                value = float(text)
+            except ValueError:
+                continue
+            columns.setdefault(key, []).append(value)
+    return columns
+
+
+def column_means(columns):
+    """Return {column: mean} for every column with at least one numeric value."""
+    return {
+        name: sum(values) / len(values)
+        for name, values in columns.items()
+        if values
+    }
+
+
+def render_markdown(means):
+    """Format the per-column means as a two-column Markdown table."""
+    if not means:
+        return "No numeric columns found.\n"
+
+    headers = ("column", "mean")
+    rows = [(name, f"{value:.6g}") for name, value in means.items()]
+
+    col_width = max(len(headers[0]), max(len(name) for name, _ in rows))
+    mean_width = max(len(headers[1]), max(len(mean) for _, mean in rows))
+
+    header = f"| {headers[0]:<{col_width}} | {headers[1]:<{mean_width}} |"
+    separator = f"| {'-' * col_width} | {'-' * mean_width} |"
+    body = "\n".join(
+        f"| {name:<{col_width}} | {mean:<{mean_width}} |"
+        for name, mean in rows
+    )
+    return f"{header}\n{separator}\n{body}\n"
+
+
+def main():
+    with CSV_PATH.open(newline="") as fh:
+        reader = csv.DictReader(fh)
+        columns = collect_numeric_values(reader)
+
+    means = column_means(columns)
+    print(render_markdown(means))
+
+
+if __name__ == "__main__":
+    main()

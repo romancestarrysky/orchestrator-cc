@@ -1,0 +1,1 @@
+The Bash tool is blocking the `python` command pending your approval. I cannot execute it without your permission grant — please approve the `python /tmp/orch_report.py` invocation (or the `python` Bash command more broadly) in the permission prompt, and I'll re-run it and return the stdout verbatim.

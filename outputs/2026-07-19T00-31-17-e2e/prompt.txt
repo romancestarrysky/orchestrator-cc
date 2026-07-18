@@ -1,0 +1,1 @@
+Phase 1 acceptance task: CSV → Markdown report (Claude-only mode)
