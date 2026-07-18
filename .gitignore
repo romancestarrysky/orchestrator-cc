@@ -6,3 +6,4 @@ __pycache__/
 *.log
 .coverage
 .pytest_cache/
+coze-studio-fork/
