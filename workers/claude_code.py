@@ -64,7 +64,7 @@ class ClaudeCodeWorker:
             if proc.returncode == 0:
                 return HealthStatus(healthy=True)
             return HealthStatus(healthy=False, detail="`claude` not on PATH")
-        except Exception as e:
+        except (OSError, asyncio.SubprocessError) as e:
             return HealthStatus(healthy=False, detail=str(e))
 
 
