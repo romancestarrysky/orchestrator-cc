@@ -29,7 +29,6 @@ def test_vllm_worker_custom_base_url():
     assert w.model == "custom-model"
 
 
-@pytest.mark.asyncio
 async def test_execute_success(monkeypatch):
     """execute() should POST to /chat/completions, return success with content."""
     w = LocalVllmQwenWorker()
@@ -56,7 +55,6 @@ async def test_execute_success(monkeypatch):
     assert result.metadata["usage"]["prompt_tokens"] == 5
 
 
-@pytest.mark.asyncio
 async def test_execute_http_error(monkeypatch):
     """httpx.HTTPError should produce success=False with error message."""
     import httpx
@@ -77,7 +75,6 @@ async def test_execute_http_error(monkeypatch):
     assert "connection refused" in result.error
 
 
-@pytest.mark.asyncio
 async def test_health_check_success(monkeypatch):
     """health_check returns healthy=True when /models responds 200."""
     w = LocalVllmQwenWorker()
@@ -96,7 +93,6 @@ async def test_health_check_success(monkeypatch):
     assert status.healthy is True
 
 
-@pytest.mark.asyncio
 async def test_health_check_failure(monkeypatch):
     """health_check returns healthy=False when /models fails."""
     import httpx
