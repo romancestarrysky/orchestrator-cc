@@ -7,10 +7,9 @@ Usage:
     python -m entrypoints.cli run "用 Python 写一个脚本，读 /tmp/sample.csv..."
 """
 import asyncio
-import copy
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -103,7 +102,7 @@ async def run_dag(dag: list[DAGNode], router: CapabilityRouter) -> dict[str, Wor
 
         # Build an interpolated copy of the task — never mutate the original
         interpolated_prompt = interpolate_context(node.task.prompt, results)
-        task = copy.replace(node.task, prompt=interpolated_prompt)
+        task = replace(node.task, prompt=interpolated_prompt)
 
         print(f"[Executor] DAG node '{task.id}' (capability={task.capability_required})", flush=True)
         worker = router.route(task)
