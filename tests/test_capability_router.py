@@ -66,7 +66,7 @@ def test_router_with_real_workers():
         ClaudeCodeWorker(),
         LocalVllmQwenWorker(),
     ])
-    code_task = SubTask(id="t1", capability_required="code", prompt="x")
+    code_task = SubTask(id="t1", capability_required="code_generate", prompt="x")
     reasoning_task = SubTask(id="t2", capability_required="reasoning", prompt="x")
     assert router.route(code_task).name == "claude_code"
     assert router.route(reasoning_task).name == "claude_code"  # first match

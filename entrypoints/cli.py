@@ -16,6 +16,7 @@ from pathlib import Path
 from routing.capability_router import CapabilityRouter
 from workers.base import SubTask, WorkerResult
 from workers.claude_code import ClaudeCodeWorker
+from workers.local_python import LocalPythonWorker
 from workers.local_vllm_qwen import LocalVllmQwenWorker
 
 
@@ -31,12 +32,12 @@ CSV_REPORT_DAG: list[DAGNode] = [
     DAGNode(
         task=SubTask(
             id="write_script",
-            capability_required="code",
+            capability_required="code_generate",
             prompt=(
-                "Write a Python script at /tmp/orch_report.py that:\n"
+                "Write a Python script that:\n"
                 "1. Reads /tmp/sample.csv using csv.DictReader\n"
                 "2. Computes mean of each numeric column\n"
-                "3. Prints a Markdown table summary to stdout\n"
+                "3. Prints the results to stdout (one metric per line, format: 'mean_<col>: <value>')\n"
                 "Return ONLY the script content, no markdown fences, no commentary."
             ),
             timeout_sec=60,
@@ -46,11 +47,10 @@ CSV_REPORT_DAG: list[DAGNode] = [
     DAGNode(
         task=SubTask(
             id="execute_script",
-            capability_required="code",
+            capability_required="code_execute",
             prompt=(
-                "Run the following Python script and return its stdout verbatim:\n\n"
-                "<script>\n${write_script.output}\n</script>\n\n"
-                "Use: python /tmp/orch_report.py (the script has already been written to that path by the previous step)."
+                "Execute the following Python script and return its stdout verbatim:\n\n"
+                "<script>\n${write_script.output}\n</script>\n"
             ),
             timeout_sec=30,
         ),
@@ -59,7 +59,7 @@ CSV_REPORT_DAG: list[DAGNode] = [
     DAGNode(
         task=SubTask(
             id="format_report",
-            capability_required="general",
+            capability_required="reasoning",
             prompt=(
                 "Given the following CSV statistics, produce a clean Markdown report "
                 "with a heading, a table of means, and a one-paragraph summary:\n\n"
@@ -75,6 +75,7 @@ CSV_REPORT_DAG: list[DAGNode] = [
 def build_router() -> CapabilityRouter:
     return CapabilityRouter([
         ClaudeCodeWorker(),
+        LocalPythonWorker(),
         LocalVllmQwenWorker(),
     ])
 

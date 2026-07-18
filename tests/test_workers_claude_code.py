@@ -12,7 +12,7 @@ def test_claude_code_worker_metadata():
     """Worker advertises name + capabilities."""
     w = ClaudeCodeWorker()
     assert w.name == "claude_code"
-    assert "code" in w.capabilities
+    assert "code_generate" in w.capabilities
     assert "reasoning" in w.capabilities
 
 

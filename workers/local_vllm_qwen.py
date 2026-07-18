@@ -12,7 +12,7 @@ class LocalVllmQwenWorker:
     """Worker Adapter that talks to a local vLLM OpenAI-compatible endpoint."""
 
     name = "local_vllm_qwen"
-    capabilities = {"reasoning", "code", "general"}
+    capabilities = {"reasoning", "code_generate", "general"}
 
     def __init__(
         self,

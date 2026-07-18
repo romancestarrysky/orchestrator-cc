@@ -11,7 +11,7 @@ def test_vllm_worker_metadata():
     w = LocalVllmQwenWorker()
     assert w.name == "local_vllm_qwen"
     assert "reasoning" in w.capabilities
-    assert "code" in w.capabilities
+    assert "code_generate" in w.capabilities
     assert "general" in w.capabilities
 
 

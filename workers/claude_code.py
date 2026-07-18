@@ -12,7 +12,7 @@ class ClaudeCodeWorker:
     """Worker Adapter that shells out to the `claude` CLI."""
 
     name = "claude_code"
-    capabilities = {"code", "reasoning", "long_context"}
+    capabilities = {"code_generate", "reasoning", "long_context"}
 
     async def execute(self, task: SubTask) -> WorkerResult:
         try:

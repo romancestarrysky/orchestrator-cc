@@ -1,0 +1,2 @@
+mean_age: 32.0
+mean_score: 87.9

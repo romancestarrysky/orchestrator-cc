@@ -1,0 +1,25 @@
+import csv
+
+
+def main():
+    path = "/tmp/sample.csv"
+    columns: dict[str, list[str]] = {}
+    with open(path, newline="") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            for col, val in row.items():
+                columns.setdefault(col, []).append(val)
+
+    for col, values in columns.items():
+        try:
+            nums = [float(v) for v in values if v not in ("", None)]
+        except ValueError:
+            continue
+        if not nums:
+            continue
+        mean = sum(nums) / len(nums)
+        print(f"mean_{col}: {mean}")
+
+
+if __name__ == "__main__":
+    main()

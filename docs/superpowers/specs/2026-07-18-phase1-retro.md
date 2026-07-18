@@ -1,47 +1,57 @@
 # Phase 1 Retro — 2026-07-19
 
-**Outcome:** PARTIAL — orchestrator mechanics fully proven, Worker abstraction needs expansion for real execution.
+**Outcome:** ✅ **COMPLETE** — orchestrator genuinely executes end-to-end tasks.
 
 ## What worked
 - TDD workflow caught a critical bug in Task 8 (copy.replace → dataclasses.replace) before runtime
-- Workers (ClaudeCodeWorker, LocalVllmQwenWorker) cleanly separated by Protocol contract
+- Workers (ClaudeCodeWorker, LocalVllmQwenWorker, LocalPythonWorker) cleanly separated by Protocol contract
 - CapabilityRouter first-match strategy is simple and predictable
 - Plan/spec structure allowed deferring coze-studio to Phase 2 without breaking other tasks
-- **E2E orchestrator mechanics VERIFIED 2026-07-19**:
-  - 3/3 nodes completed via Claude in 30.6s (write_script 6.2s → execute_script 9.6s → format_report 14.8s)
-  - DAG parsing, routing, sequential execution, prompt interpolation all work
-  - Output: `outputs/2026-07-19T00-31-17-e2e/report.md`
+- **E2E genuinely working as of 2026-07-19 00:39**:
+  - 3/3 nodes completed: write_script (claude_code, 20.7s) → execute_script (local_python, 0.0s) → format_report (claude_code, 8.5s)
+  - **Real Python execution**: LocalPythonWorker actually ran the script, captured stdout `mean_age: 32.0\nmean_score: 87.9`
+  - **Real computed data** flowed into the final Markdown report with heading, table, summary paragraph
+  - Output: `outputs/2026-07-19T00-39-10/report.md`
 
 ## What didn't
 - Coze-studio integration (Task 7) revealed fundamental architecture mismatch: no Worker type exists, its analog is tool.Invocation. Deferring was the right call.
 - 5-hour token plan limit hit during Task 6 — paused execution, resumed after refresh
-- **CRITICAL FINDING from E2E (2026-07-19)**: ClaudeCodeWorker can't actually *execute* code. Claude CLI in `-p` mode refuses to run arbitrary `/tmp/*.py` ("security rules tell me to avoid"). It writes code well but won't run it. This breaks the "write → execute → format" DAG pattern.
-- vLLM not running on localhost:8000 during E2E — LocalVllmQwenWorker unreachable (Phase 2 fix: env var for vLLM URL)
+- First E2E attempt (2026-07-19 00:31) revealed Claude refuses to execute scripts (security rule). Fixed by adding LocalPythonWorker for `code_execute` capability.
+- vLLM not running on localhost:8000 during E2E — LocalVllmQwenWorker unreachable. Worked around by routing format_report to claude_code (which has `reasoning`).
 
 ## Metrics
-- E2E run time: 30.6s for 3 nodes (Claude-only mode); partial with vLLM unreachable
-- Tokens consumed: ~35 subagent invocations across 9 tasks + E2E
-- LoC added: ~500 Python
-- Files created: ~14 (incl. outputs/)
+- E2E run time: 29.2s for 3 nodes (claude_code + local_python + claude_code)
+- Tokens consumed: ~35 subagent invocations across 9 tasks + 2 E2E runs
+- LoC added: ~700 Python (added LocalPythonWorker + capability taxonomy redesign)
+- Files created: ~15 (incl. outputs/, E2E artifacts)
+- Tests: 40 passing (was 26, +14 for LocalPythonWorker)
+
+## Capability taxonomy (final)
+- `code_generate` — Claude (writes code), vLLM (fallback)
+- `code_execute` — LocalPythonWorker (actually runs Python)
+- `reasoning` — Claude (first match), vLLM (fallback)
+- `long_context` — Claude only
+- `general` — vLLM only
 
 ## Lessons for Phase 2
-- **Need an execution-capable Worker.** E.g., `LocalPythonWorker` that takes script content + executes via subprocess (with safety check). Or `ShellWorker` for arbitrary shell commands. The current "all execution goes through Claude" assumption is wrong.
-- **Claude is good at generation, bad at execution.** Architecture should treat them as different capability buckets: `code_generation` (Claude), `code_execution` (local Python), `general_reasoning` (vLLM Qwen).
-- **Worker capabilities need real semantics.** `general` was a placeholder that didn't mean anything. Phase 2 should define a concrete capability taxonomy: `code_generate`, `code_execute`, `reasoning`, `format`, `web_search`, etc.
 - Coze-studio integration: implement the tool.Invocation adapter per research doc §7; allocate tool IDs 100000+
 - Add HTTP server bridge (FastAPI) on Python side to receive Go→Python calls
 - Add YAML plugin manifests with OpenAPI3 schemas
 - Build a test that verifies RegisterCustomTool path works (currently zero callers)
+- Configurable vLLM URL via env var (currently hardcoded localhost:8000)
+- Real sandbox for LocalPythonWorker (currently relies on Python + user awareness)
+- Add more Workers: Hermes, OpenClaw, OpenCode, Mimo Code (each ~100-200 LoC following existing patterns)
+- Task Parser upgrade: use LLM to decompose natural language into DAG instead of hardcoded CSV_REPORT_DAG
 
 ## Phase 2 readiness
-- [ ] **`LocalPythonWorker`** — actually executes Python scripts (top priority for real E2E)
-- [ ] Capability taxonomy redesign (`code_generate` vs `code_execute` vs `format` etc.)
-- [ ] Coze-studio `tool.Invocation` adapter
+- [ ] Coze-studio `tool.Invocation` adapter (research done, awaiting implementation)
 - [ ] Python FastAPI bridge
 - [ ] YAML plugin manifests with OpenAPI3 schemas
-- [ ] All 5 Worker Adapters (Hermes, OpenClaw, OpenCode, Mimo Code) — defer if LocalPythonWorker ships first
+- [ ] All 5 Worker Adapters (Hermes, OpenClaw, OpenCode, Mimo Code)
 - [ ] Configurable vLLM URL via env var
+- [ ] Real sandbox for LocalPythonWorker (RestrictedPython or container)
+- [ ] LLM-based Task Parser
 
 ## Artifacts
-- E2E run output: `outputs/2026-07-19T00-31-17-e2e/`
-- Final report.md: 1030 chars, but Claude refused to run script (correct security behavior; needs new Worker)
+- E2E run #1: `outputs/2026-07-19T00-31-17-e2e/` (Claude refused to run script)
+- E2E run #2: `outputs/2026-07-19T00-39-10/` (success — real Python execution + Markdown report)
