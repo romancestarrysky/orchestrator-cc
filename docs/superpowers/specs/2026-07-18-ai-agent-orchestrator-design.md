@@ -48,6 +48,8 @@ Morgan 已经本地运行 5 个独立 AI Agent 程序（Claude Code / Mimo Code 
 
 ## 3. Architecture
 
+**Phase 1 (revised 2026-07-19):** Python standalone orchestrator. Workers + Router + CLI; coze-studio integration deferred to Phase 2.
+
 ```
 ┌────────────────────────────────────────────────────────┐
 │  CLI / 用户（Morgan）                                  │
@@ -55,29 +57,30 @@ Morgan 已经本地运行 5 个独立 AI Agent 程序（Claude Code / Mimo Code 
                │ 自然语言任务
                ▼
 ┌────────────────────────────────────────────────────────┐
-│  Orchestrator（基于 coze-studio fork + 自写薄壳）       │
+│  Python Orchestrator（entrypoints/cli.py）              │
 │  ┌──────────────────────────────────────────────────┐  │
-│  │  改造 coze-studio 的 Worker 注册层                 │  │
-│  │  - LocalWorkerRegistry（新）                       │  │
-│  │  - RemoteWorkerRegistry（Phase 6，stub）           │  │
-│  │  - CapabilityRouter（新，覆盖默认路由）            │  │
+│  │  Task Parser（Phase 1：hardcoded DAG 模板）        │  │
+│  │  CapabilityRouter（first-match 规则）              │  │
+│  │  Executor（顺序执行 DAG）                          │  │
+│  │  Result Merger（合并 + 写 outputs/）               │  │
 │  └──────────────────────────────────────────────────┘  │
-│  coze-studio 原有能力：DAG / 调度 / 历史 / Plugin       │
 └────────────────────────────────────────────────────────┘
                         │
         ┌───────────────┼───────────────┐
         ▼               ▼               ▼
 ┌──────────────┐ ┌──────────────┐ ┌────────────────────┐
-│ LocalWorker  │ │ LocalWorker  │ │ RemoteWorker        │
-│ claude_code  │ │ vllm_qwen3   │ │ Phase 6：网络 Agent │
-│ (CLI 子进程) │ │ (HTTP)       │ │ HTTPS/WebSocket     │
+│ ClaudeCode   │ │ LocalVllm    │ │ Future: more       │
+│ Worker       │ │ QwenWorker   │ │ Workers / Remote   │
+│ (subprocess) │ │ (HTTP)       │ │ (Phase 2+)         │
 └──────────────┘ └──────────────┘ └────────────────────┘
 ```
 
+**Phase 2+:** Add coze-studio integration as an alternative orchestrator backend. Workers remain unchanged; Python orchestrator becomes one of several possible front-ends. See `docs/superpowers/research/2026-07-18-coze-studio-worker-layer.md` for Phase 2 design.
+
 **关键边界**：
-- **Orchestrator 调度逻辑复用** coze-studio 的 DAG/Scheduler（不重写）
 - **Worker Adapter 是契约**：所有 Worker 实现同一 `Worker` 接口（`name`、`capabilities`、`execute()`、`health_check()`）
 - **Capability 路由**：基于规则的能力匹配（Phase 1 写死；Phase 5 升级为 LLM 路由）
+- **Task Parser**：Phase 1 写死 DAG 模板，Phase 2+ 用 LLM 拆解自然语言任务
 
 ---
 

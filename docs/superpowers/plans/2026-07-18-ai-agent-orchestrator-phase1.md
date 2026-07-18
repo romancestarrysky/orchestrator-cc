@@ -1065,131 +1065,32 @@ git commit -m "docs: coze-studio Worker layer research findings"
 
 ---
 
-## Task 7: LocalWorkerRegistry inside coze-studio-fork
+## Task 7: ~~LocalWorkerRegistry in coze-studio-fork~~ → **DEFERRED to Phase 2**
 
-**Files:**
-- Modify: `coze-studio-fork/backend/.../worker/registry/` (path TBD per research)
-- Create: `coze-studio-fork/backend/.../worker/local_worker.go` (path TBD per research)
+**Decision (revised 2026-07-19):** Skip coze-studio integration for Phase 1. Defer to Phase 2.
 
-**This task depends on Task 6's research doc.** The exact file paths and Go code come from `docs/superpowers/research/2026-07-18-coze-studio-worker-layer.md` §6 and §7.
+**Rationale (from Task 6 research findings):**
 
-- [ ] **Step 1: Read research doc, list the files to modify**
+1. **No "Worker" type exists in coze-studio** — its analog is `tool.Invocation` (LLM tool-calling interface), fundamentally different from the planned "Worker" abstraction
+2. **`RegisterCustomTool` has zero callers** upstream — designed but untested, would be the first PR for that path
+3. **`Invocation.ArgsInJson` is OpenAPI3-validated** — not free-form prompts; requires per-worker schema design
+4. **Build complexity:** Go toolchain + MySQL DB + OpenAPI3 schemas + YAML manifests all required just to register one tool
+5. **Phase 1 success criterion doesn't require coze-studio:** the goal is to prove "Workers + Router + Orchestrator can complete a multi-step task end-to-end" — a Python standalone orchestrator answers that question with far less complexity
+6. **Workers + Router already proven** by 26 unit tests
 
-Open `docs/superpowers/research/2026-07-18-coze-studio-worker-layer.md`. From §7 ("Implementation Plan for LocalWorkerRegistry"), extract the list of files to modify. Write them down:
+**What stays true:**
 
-```
-FILES_TO_MODIFY:
-- <path A> — <what to change>
-- <path B> — <what to change>
-```
+- Research doc `docs/superpowers/research/2026-07-18-coze-studio-worker-layer.md` is preserved — it's the foundation for Phase 2
+- `coze-studio-fork/` clone is gitignored (already done in Task 6) — kept on disk for Phase 2
+- The "Phase 6 Federated Agents" extension point in the architecture is still future work
 
-- [ ] **Step 2: Implement the LocalWorkerRegistry**
+**What changes:**
 
-Per research doc §7, create the Go file that defines a `LocalWorkerRegistry` satisfying the existing `Worker` interface. The registry should:
-- Hold a list of Worker capabilities (loaded from a config file `local_workers.yaml`)
-- For each registered local worker, spawn a Python subprocess on first use
-- Forward `SubTask` payloads to the subprocess via stdin (JSON)
-- Read JSON `WorkerResult` from stdout
-- Surface the result back to the scheduler
+- Phase 1's Orchestrator = **Python CLI** (Task 8), not coze-studio fork
+- Phase 2 (future) will add coze-studio integration using the research doc
+- The spec's architecture diagram (§3) is updated to reflect Python orchestrator
 
-Sketch (refine per actual Go types from research):
-
-```go
-// local_worker.go
-package worker
-
-import (
-    "encoding/json"
-    "os/exec"
-    "sync"
-)
-
-// LocalWorkerSpec describes one Python worker process the registry can spawn.
-type LocalWorkerSpec struct {
-    Name         string   `yaml:"name"`
-    Command      string   `yaml:"command"`      // e.g. "python -m workers.claude_code"
-    Capabilities []string `yaml:"capabilities"`
-}
-
-// LocalWorkerRegistry implements Worker by shelling out to a Python subprocess.
-type LocalWorkerRegistry struct {
-    specs []LocalWorkerSpec
-    mu    sync.Mutex
-}
-
-// NewLocalWorkerRegistry loads specs from a YAML file at <project>/local_workers.yaml.
-func NewLocalWorkerRegistry(path string) (*LocalWorkerRegistry, error) { /* ... */ }
-
-// Register makes the orchestrator aware of one spec.
-func (r *LocalWorkerRegistry) Register(spec LocalWorkerSpec) { /* ... */ }
-
-// Run executes one task on the named worker (satisfies the Worker interface).
-func (r *LocalWorkerRegistry) Run(workerName string, task SubTask) (WorkerResult, error) {
-    spec := r.findSpec(workerName)
-    cmd := exec.Command("sh", "-c", spec.Command)
-    cmd.Stdin = encodeJSON(task)
-    out, err := cmd.Output()
-    if err != nil { return WorkerResult{}, err }
-    var result WorkerResult
-    json.Unmarshal(out, &result)
-    return result, nil
-}
-
-// Capabilities returns the union of capabilities across all registered local workers.
-func (r *LocalWorkerRegistry) Capabilities() []string { /* ... */ }
-```
-
-(The exact signatures are dictated by the existing `Worker` interface — copy from the research doc §1.)
-
-- [ ] **Step 3: Wire LocalWorkerRegistry into the scheduler**
-
-Modify the scheduler initialization (path per research §6) so the default registry is replaced/augmented by `LocalWorkerRegistry`. Typical pattern:
-
-```go
-// In the scheduler bootstrap
-localReg, err := NewLocalWorkerRegistry("local_workers.yaml")
-if err != nil { return err }
-scheduler.RegisterWorkerSource(localReg)
-```
-
-- [ ] **Step 4: Add `local_workers.yaml` config**
-
-Create `coze-studio-fork/local_workers.yaml`:
-
-```yaml
-workers:
-  - name: claude_code
-    command: python -m workers.claude_code
-    capabilities: [code, reasoning, long_context]
-  - name: local_vllm_qwen
-    command: python -m workers.local_vllm_qwen
-    capabilities: [reasoning, code, general]
-```
-
-- [ ] **Step 5: Build coze-studio-fork**
-
-```bash
-cd /home/morgan/projects/orchestrator/coze-studio-fork
-# Read README.md or Makefile for the right build command
-cat README.md | grep -A 5 -i "build\|make"
-make build 2>&1 | tail -20
-```
-
-Expected: build succeeds. Fix any compile errors in your LocalWorkerRegistry code.
-
-- [ ] **Step 6: Smoke test — run coze-studio-fork with a minimal DAG**
-
-Per the smoke test from research §5 (the simplest existing default worker), construct a minimal DAG that calls one of our local workers. Verify the Python subprocess is invoked and returns a valid `WorkerResult`.
-
-- [ ] **Step 7: Commit**
-
-```bash
-cd /home/morgan/projects/orchestrator
-git add coze-studio-fork/
-git commit -m "feat(coze-studio-fork): LocalWorkerRegistry that spawns Python workers"
-```
-
----
+**No code changes for this task.** Mark as complete by deferring.
 
 ## Task 8: CLI Entry Point
 
