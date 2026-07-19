@@ -21,6 +21,7 @@ from parsing.task_parser import TaskParser, TaskParserError
 from routing.capability_router import CapabilityRouter
 from workers.base import SubTask, WorkerResult
 from workers.claude_code import ClaudeCodeWorker
+from workers.hermes import HermesWorker
 from workers.local_python import LocalPythonWorker
 from workers.local_vllm_qwen import LocalVllmQwenWorker
 from workers.mimo_code import MimoCodeWorker
@@ -74,6 +75,7 @@ CSV_REPORT_DAG: list[DAGNode] = [
 def build_router() -> CapabilityRouter:
     return CapabilityRouter([
         ClaudeCodeWorker(),
+        HermesWorker(),
         OpenCodeWorker(),
         MimoCodeWorker(),
         LocalPythonWorker(),
@@ -82,15 +84,16 @@ def build_router() -> CapabilityRouter:
 
 
 def build_task_parser(router: CapabilityRouter) -> TaskParser:
-    """Build TaskParser using the best available LLM Worker (reasoning capability).
+    """Build TaskParser with fallback across all reasoning-capable Workers.
 
-    Picks the first Worker in the router that has 'reasoning' capability.
-    Falls back to vLLM (often best at structured JSON) or Claude.
+    Tries each reasoning-capable Worker in priority order (Claude, OpenCode,
+    Mimo, then vLLM). If one fails (e.g., vLLM down), parser auto-falls back
+    to the next.
     """
     reasoning_workers = [w for w in router.workers if "reasoning" in w.capabilities]
     if not reasoning_workers:
         raise RuntimeError("no Worker with 'reasoning' capability available for TaskParser")
-    return TaskParser(reasoning_workers[0])
+    return TaskParser(llm_workers=reasoning_workers)
 
 
 def interpolate_context(template: str, results: dict[str, WorkerResult]) -> str:

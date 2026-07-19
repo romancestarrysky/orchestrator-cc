@@ -99,7 +99,7 @@ async def test_parse_llm_failure_raises():
     stub.health_check = health_check
 
     parser = TaskParser(stub)
-    with pytest.raises(TaskParserError, match="LLM call failed"):
+    with pytest.raises(TaskParserError, match="http error"):
         await parser.parse("do thing")
 
 
@@ -197,4 +197,146 @@ async def test_parser_uses_real_local_vllm_qwen_worker_protocol():
     w = LocalVllmQwenWorker()
     parser = TaskParser(w)
     # No actual call; just verify wiring
-    assert parser.llm_worker is w
+    assert parser.primary_worker is w
+
+
+async def test_parser_falls_back_to_next_worker_on_failure():
+    """When first LLM worker fails, parser should try the next one."""
+    good_llm_json = json.dumps({
+        "nodes": [
+            {"id": "x", "capability_required": "reasoning",
+             "prompt": "do it", "depends_on": []},
+        ]
+    })
+
+    # First worker always fails
+    failing = AsyncMock()
+    failing.name = "failing"
+    failing.capabilities = {"reasoning"}
+
+    async def fail_execute(task):
+        return WorkerResult(success=False, output="", error="connection refused")
+
+    async def ok_health():
+        return HealthStatus(healthy=True)
+
+    failing.execute = fail_execute
+    failing.health_check = ok_health
+
+    # Second worker succeeds
+    succeeding = AsyncMock()
+    succeeding.name = "succeeding"
+    succeeding.capabilities = {"reasoning"}
+    call_count = {"n": 0}
+
+    async def succeed_execute(task):
+        call_count["n"] += 1
+        return WorkerResult(success=True, output=good_llm_json)
+
+    async def ok_health2():
+        return HealthStatus(healthy=True)
+
+    succeeding.execute = succeed_execute
+    succeeding.health_check = ok_health2
+
+    parser = TaskParser(llm_workers=[failing, succeeding])
+    nodes = await parser.parse("anything")
+    assert len(nodes) == 1
+    assert nodes[0].task.id == "x"
+    assert call_count["n"] == 1  # second worker was called once
+
+
+async def test_parser_falls_back_to_third_worker():
+    """When first two fail, parser should try the third."""
+    good_llm_json = json.dumps({
+        "nodes": [
+            {"id": "y", "capability_required": "reasoning",
+             "prompt": "do it", "depends_on": []},
+        ]
+    })
+
+    def make_failing_worker(name):
+        w = AsyncMock()
+        w.name = name
+        w.capabilities = {"reasoning"}
+
+        async def fail_execute(task):
+            return WorkerResult(success=False, output="", error=f"{name} down")
+
+        async def ok_health():
+            return HealthStatus(healthy=True)
+
+        w.execute = fail_execute
+        w.health_check = ok_health
+        return w
+
+    def make_succeeding_worker(name):
+        w = AsyncMock()
+        w.name = name
+        w.capabilities = {"reasoning"}
+
+        async def ok_execute(task):
+            return WorkerResult(success=True, output=good_llm_json)
+
+        async def ok_health():
+            return HealthStatus(healthy=True)
+
+        w.execute = ok_execute
+        w.health_check = ok_health
+        return w
+
+    parser = TaskParser(llm_workers=[
+        make_failing_worker("first"),
+        make_failing_worker("second"),
+        make_succeeding_worker("third"),
+    ])
+    nodes = await parser.parse("anything")
+    assert len(nodes) == 1
+    assert nodes[0].task.id == "y"
+
+
+async def test_parser_all_workers_fail_raises():
+    """When all LLM workers fail, parser raises with details."""
+    def make_failing(name):
+        w = AsyncMock()
+        w.name = name
+        w.capabilities = {"reasoning"}
+
+        async def fail_exe(task):
+            return WorkerResult(success=False, output="", error=f"{name} down")
+
+        async def ok_health():
+            return HealthStatus(healthy=True)
+
+        w.execute = fail_exe
+        w.health_check = ok_health
+        return w
+
+    parser = TaskParser(llm_workers=[
+        make_failing("a"),
+        make_failing("b"),
+    ])
+    with pytest.raises(TaskParserError, match="all LLM workers failed"):
+        await parser.parse("anything")
+
+
+async def test_parser_requires_llm_worker():
+    """TaskParser with no worker should raise ValueError on construction."""
+    with pytest.raises(ValueError, match="must provide"):
+        TaskParser()
+
+
+async def test_parser_backward_compat_single_worker():
+    """TaskParser(llm_worker=X) still works (Phase 1 API)."""
+    good_llm_json = json.dumps({
+        "nodes": [
+            {"id": "z", "capability_required": "reasoning",
+             "prompt": "do it", "depends_on": []},
+        ]
+    })
+    llm = make_stub_llm([good_llm_json])
+    parser = TaskParser(llm)  # single worker, no list
+    assert len(parser.llm_workers) == 1
+    assert parser.primary_worker is llm
+    nodes = await parser.parse("anything")
+    assert len(nodes) == 1

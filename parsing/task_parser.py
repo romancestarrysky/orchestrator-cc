@@ -55,18 +55,36 @@ class TaskParserError(Exception):
 
 
 class TaskParser:
-    """Decomposes natural-language tasks into DAGs using a local LLM."""
+    """Decomposes natural-language tasks into DAGs using a local LLM.
 
-    def __init__(self, llm_worker, default_timeout_sec: int = 60):
-        """llm_worker must satisfy Worker Protocol (uses .execute())."""
-        self.llm_worker = llm_worker
+    Supports fallback: if multiple LLM workers are provided, tries them in
+    order until one succeeds. Single-worker use also works (backward compat).
+    """
+
+    def __init__(self, llm_worker=None, default_timeout_sec: int = 60, llm_workers: list | None = None):
+        """Either llm_worker (single) or llm_workers (list, tried in order) is required.
+
+        Single-worker: parser uses one LLM, no fallback.
+        Multi-worker: parser tries each in order; first success wins.
+        """
+        if llm_worker is None and llm_workers is None:
+            raise ValueError("must provide llm_worker or llm_workers")
+        if llm_worker is not None:
+            self.llm_workers: list = [llm_worker]
+        else:
+            self.llm_workers = list(llm_workers)
         self.default_timeout_sec = default_timeout_sec
+
+    @property
+    def primary_worker(self):
+        """Backward compat: return the first LLM worker (primary)."""
+        return self.llm_workers[0]
 
     async def parse(self, user_prompt: str, timeout_sec: int | None = None) -> list[DAGNode]:
         """Parse user prompt into list of DAGNodes.
 
-        Raises TaskParserError on invalid LLM response, malformed JSON,
-        unknown capabilities, cycles, or unknown dependencies.
+        Tries each LLM worker in order (fallback). Raises TaskParserError if
+        all fail or if response is invalid JSON / has cycle / etc.
         """
         if not user_prompt or not user_prompt.strip():
             raise TaskParserError("empty user prompt")
@@ -76,14 +94,25 @@ class TaskParser:
             f"Task: \"{user_prompt.strip()}\"\n\n"
             f"Output:"
         )
-        result = await self.llm_worker.execute(SubTask(
-            id="parse_dag",
-            capability_required="reasoning",
-            prompt=meta_prompt,
-            timeout_sec=timeout_sec or self.default_timeout_sec,
-        ))
-        if not result.success:
-            raise TaskParserError(f"LLM call failed: {result.error}")
+        last_error: str | None = None
+        llm_output: str | None = None
+        for worker in self.llm_workers:
+            result = await worker.execute(SubTask(
+                id="parse_dag",
+                capability_required="reasoning",
+                prompt=meta_prompt,
+                timeout_sec=timeout_sec or self.default_timeout_sec,
+            ))
+            if result.success:
+                llm_output = result.output
+                break
+            last_error = result.error
+
+        if llm_output is None:
+            raise TaskParserError(
+                f"all LLM workers failed ({len(self.llm_workers)} tried); "
+                f"last error: {last_error}"
+            )
 
         dag_json = self._extract_json(result.output)
         try:
