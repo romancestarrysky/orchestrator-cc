@@ -14,6 +14,7 @@ Provides a REPL with commands:
   exit / quit      — leave the shell
 """
 import asyncio
+import os
 import readline  # noqa: F401  (enables arrow-key history)
 import sys
 from datetime import datetime
@@ -29,8 +30,10 @@ from workers.opencode import OpenCodeWorker
 
 
 # ANSI colors (no color if NO_COLOR env or not a TTY)
+# Use os.environ (not sys.environ) — this Python's sys module is missing
+# the environ attribute (miniconda/system build issue).
 def _supports_color() -> bool:
-    return sys.stdout.isatty() and not sys.environ.get("NO_COLOR")
+    return sys.stdout.isatty() and not os.environ.get("NO_COLOR")
 
 
 class C:
