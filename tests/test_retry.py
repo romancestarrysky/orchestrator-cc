@@ -148,8 +148,8 @@ def test_retry_includes_error_in_prompt():
     assert "Retry 1/2" in received[1]
 
 
-def test_retry_exhausted_raises():
-    """All retries fail → raise NodeExecutionError."""
+def test_retry_exhausted_returns_failed_execution():
+    """All retries fail → return NodeExecution with success=False (caller decides to raise or save)."""
     fail = WorkerResult(success=False, output="", error="persistent failure")
     a = make_worker("a", {"code_generate"}, [fail, fail, fail])
     router = CapabilityRouter([a])
@@ -158,8 +158,12 @@ def test_retry_exhausted_raises():
         task=SubTask(id="n1", capability_required="code_generate", prompt="hi"),
         depends_on=[],
     )
-    with pytest.raises(NodeExecutionError, match="failed after 3 attempts"):
-        asyncio.run(execute_node_with_retry(node, {}, router, max_retries=2))
+    execution = asyncio.run(execute_node_with_retry(node, {}, router, max_retries=2))
+
+    assert execution.success is False
+    assert execution.error == "persistent failure"
+    assert execution.attempts == 3  # max_retries+1 = 3 attempts
+    assert execution.worker_used == "a"
 
 
 def test_max_retries_zero_single_attempt():
@@ -173,8 +177,26 @@ def test_max_retries_zero_single_attempt():
         task=SubTask(id="n1", capability_required="code_generate", prompt="hi"),
         depends_on=[],
     )
-    with pytest.raises(NodeExecutionError, match="failed after 1 attempts"):
-        asyncio.run(execute_node_with_retry(node, {}, router, max_retries=0))
+    execution = asyncio.run(execute_node_with_retry(node, {}, router, max_retries=0))
+
+    assert execution.success is False
+    assert execution.error == "nope"
+    assert execution.attempts == 1
+
+
+def test_run_dag_raises_node_execution_error_on_failure():
+    """run_dag raises NodeExecutionError on failure (caller catches and saves to history)."""
+    from entrypoints.cli import NodeExecutionError, run_dag
+    fail = WorkerResult(success=False, output="", error="boom")
+    a = make_worker("a", {"code_generate"}, [fail, fail, fail])
+    router = CapabilityRouter([a])
+
+    node = DAGNode(
+        task=SubTask(id="n1", capability_required="code_generate", prompt="hi"),
+        depends_on=[],
+    )
+    with pytest.raises(NodeExecutionError):
+        asyncio.run(run_dag([node], router, max_retries=2))
 
 
 def test_no_capability_match_raises():

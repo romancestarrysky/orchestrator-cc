@@ -2,21 +2,30 @@
 
 Phase 2 default: parses natural-language tasks into DAGs via local LLM (Qwen).
 Phase 1 fallback: --hardcoded flag uses pre-built CSV_REPORT_DAG.
+Phase 4: persistent history of every run in ~/.orchestrator/history.db.
 
 Usage:
-    # Default: LLM-based task parsing
+    # Run a new task
     python -m entrypoints.cli run "Read /tmp/sample.csv and create a Markdown report"
+    python -m entrypoints.cli run --hardcoded --max-retries 2
 
-    # Fallback: use hardcoded CSV→report DAG (no LLM needed)
-    python -m entrypoints.cli run --hardcoded
+    # History commands
+    python -m entrypoints.cli list                    # recent runs
+    python -m entrypoints.cli show <run_id>           # run details
+    python -m entrypoints.cli re-run <run_id>         # re-run with same prompt
+    python -m entrypoints.cli prune --older-than 30   # clean up old runs
 """
+import argparse
 import asyncio
+import json
 import sys
 import time
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 from entrypoints.dag import DAGNode
+from history import HistoryStore, NodeRecord, RunRecord
 from parsing.task_parser import TaskParser, TaskParserError
 from routing.capability_router import CapabilityRouter
 from workers.base import SubTask, WorkerResult
@@ -104,37 +113,66 @@ def interpolate_context(template: str, results: dict[str, WorkerResult]) -> str:
     return out
 
 
+class NodeExecutionError(Exception):
+    """Raised when a DAG node fails all retry attempts."""
+
+
+@dataclass
+class NodeExecution:
+    """Result of executing a single DAG node, including timing & worker info.
+
+    Convenience properties (.success, .output) provide backward-compat
+    with code that treated execute_node_with_retry's return value as a WorkerResult.
+    """
+    result: WorkerResult
+    attempts: int
+    worker_used: str | None
+    duration_sec: float
+
+    @property
+    def success(self) -> bool:
+        return self.result.success
+
+    @property
+    def output(self) -> str:
+        return self.result.output
+
+    @property
+    def error(self) -> str | None:
+        return self.result.error
+
+
 async def execute_node_with_retry(
     node: DAGNode,
     results: dict[str, WorkerResult],
     router: CapabilityRouter,
     max_retries: int = 2,
-) -> WorkerResult:
+) -> NodeExecution:
     """Execute a single DAG node with worker fallback + retry-with-feedback.
+
+    Returns a NodeExecution with timing/attempt info for history persistence.
+    Raises NodeExecutionError if all attempts fail.
 
     Phase 3 retry behavior:
     - Try each matching Worker in priority order (worker fallback)
     - If all Workers fail, retry the whole node with the error appended
       to the prompt (gives the LLM a chance to self-correct)
     - After max_retries+1 total attempts, raise NodeExecutionError
-
-    Note: code_execute-only nodes (only LocalPythonWorker) won't benefit from
-    retry-with-feedback since the LLM isn't re-invoked. The error feedback
-    is preserved in logs. Phase 4 could re-run upstream generators on
-    downstream failure.
     """
     interpolated_prompt = interpolate_context(node.task.prompt, results)
     last_error: str | None = None
     total_attempts = 0
+    t_node_start = time.time()
 
-    # Check candidates up-front; NoCapabilityError should propagate immediately,
-    # not be retried max_retries+1 times.
+    # Check candidates up-front; NoCapabilityError should propagate immediately.
     candidates = router.route_all(node.task)
     if not candidates:
-        # route_all returns []; re-invoke route() to get the proper exception
         router.route(node.task)  # raises NoCapabilityError
 
     print(f"[Executor] DAG node '{node.task.id}' (capability={node.task.capability_required})", flush=True)
+
+    last_worker: str | None = None
+    last_result: WorkerResult | None = None
 
     for attempt in range(max_retries + 1):
         if attempt == 0:
@@ -151,7 +189,6 @@ async def execute_node_with_retry(
 
         from dataclasses import replace as dc_replace
         task = dc_replace(node.task, prompt=prompt)
-        # Re-fetch candidates with the new (potentially error-augmented) task
         candidates = router.route_all(task)
 
         for worker in candidates:
@@ -165,33 +202,46 @@ async def execute_node_with_retry(
             if result.success:
                 print(f"[OK]       {node.task.id} done in {elapsed:.1f}s "
                       f"({len(result.output)} chars)", flush=True)
-                return result
+                return NodeExecution(
+                    result=result,
+                    attempts=total_attempts,
+                    worker_used=worker.name,
+                    duration_sec=time.time() - t_node_start,
+                )
 
-            # Worker-level failure
             print(f"[FAIL]     {worker.name} failed: {result.error}", flush=True)
             last_error = result.error
+            last_worker = worker.name
+            last_result = result
 
-    # All retries exhausted
-    raise NodeExecutionError(
-        f"node '{node.task.id}' failed after {max_retries + 1} attempts "
-        f"({len(candidates) * (max_retries + 1)} worker executions); "
-        f"last error: {last_error}"
+    # All retries exhausted — return a failed NodeExecution for history tracking
+    # (caller decides whether to raise or save and continue)
+    return NodeExecution(
+        result=WorkerResult(
+            success=False,
+            output=last_result.output if last_result else "",
+            error=last_error or "all attempts failed",
+        ),
+        attempts=total_attempts,
+        worker_used=last_worker,
+        duration_sec=time.time() - t_node_start,
     )
-
-
-class NodeExecutionError(Exception):
-    """Raised when a DAG node fails all retry attempts."""
 
 
 async def run_dag(
     dag: list[DAGNode],
     router: CapabilityRouter,
     max_retries: int = 2,
+    history: HistoryStore | None = None,
+    run_id: str | None = None,
 ) -> dict[str, WorkerResult]:
     """Execute nodes in dependency order with fallback + retry on failure.
 
     Phase 2: tries each matching Worker in priority order before giving up.
     Phase 3: also retries the whole node with error feedback (LLM can self-correct).
+    Phase 4: if history + run_id provided, saves each node to history DB.
+
+    Raises NodeExecutionError on failure (caller should sys.exit).
     """
     results: dict[str, WorkerResult] = {}
     completed: set[str] = set()
@@ -201,13 +251,32 @@ async def run_dag(
         for dep in node.depends_on:
             assert dep in completed, f"Dependency {dep} not completed before {node.task.id}"
 
-        try:
-            result = await execute_node_with_retry(node, results, router, max_retries)
-        except NodeExecutionError as e:
-            print(f"[ERROR] {e}", file=sys.stderr, flush=True)
-            sys.exit(1)
+        execution = await execute_node_with_retry(node, results, router, max_retries)
 
-        results[node.task.id] = result
+        # Save to history if available
+        if history and run_id:
+            history.save_node(NodeRecord(
+                run_id=run_id,
+                node_id=node.task.id,
+                capability=node.task.capability_required,
+                status="completed" if execution.success else "failed",
+                attempts=execution.attempts,
+                worker_used=execution.worker_used,
+                duration_sec=execution.duration_sec,
+                error=execution.error,
+                output=execution.result.output if execution.success else None,
+                artifacts_json=json.dumps(execution.result.artifacts) if execution.result.artifacts else None,
+                metadata_json=json.dumps(execution.result.metadata) if execution.result.metadata else None,
+            ))
+
+        if not execution.success:
+            print(f"[ERROR]    {node.task.id} failed after {execution.attempts} attempts: "
+                  f"{execution.error}", file=sys.stderr, flush=True)
+            raise NodeExecutionError(
+                f"node '{node.task.id}' failed: {execution.error}"
+            )
+
+        results[node.task.id] = execution.result
         completed.add(node.task.id)
 
     return results
@@ -230,37 +299,40 @@ def write_output(prompt: str, results: dict[str, WorkerResult]) -> Path:
     return out_dir
 
 
-async def amain(argv: list[str]) -> int:
-    """Async main; returns exit code."""
-    if len(argv) < 2 or argv[0] != "run":
-        print(
-            'Usage: python -m entrypoints.cli run "<natural language task>" '
-            '[--hardcoded] [--max-retries N]',
-            file=sys.stderr,
-        )
-        return 2
+async def amain_run(
+    prompt: str,
+    use_hardcoded: bool,
+    max_retries: int,
+    save_history: bool = True,
+) -> int:
+    """Run a single orchestrator task. Returns exit code.
 
-    use_hardcoded = "--hardcoded" in argv
-    router = build_router()  # always needed for run_dag
+    `prompt` is the natural-language task (or hardcoded label).
+    `use_hardcoded` skips the LLM parser.
+    `max_retries` is per-node retry budget.
+    `save_history` toggles DB persistence (default on).
+    """
+    router = build_router()
+    history = HistoryStore() if save_history else None
+    run_id = history.new_run_id() if history else None
+    t_start = time.time()
 
     if use_hardcoded:
-        prompt = "Phase 1 hardcoded DAG: CSV → Markdown report"
         dag = CSV_REPORT_DAG
         print(f"[Task Parser] Using hardcoded DAG ({len(dag)} nodes)", flush=True)
     else:
-        # All args after "run" but before "--hardcoded" form the prompt
-        prompt_parts = [a for a in argv[1:] if not a.startswith("--")]
-        prompt = " ".join(prompt_parts).strip()
-        if not prompt:
-            print("Error: empty prompt", file=sys.stderr)
-            return 2
-
         print(f"[Task Parser] Decomposing natural language task via LLM...", flush=True)
         parser = build_task_parser(router)
         try:
             dag = await parser.parse(prompt)
         except TaskParserError as e:
             print(f"[Task Parser] FAILED: {e}", file=sys.stderr)
+            if history and run_id:
+                history.save_run(RunRecord(
+                    id=run_id, created_at=datetime.now(timezone.utc).isoformat(),
+                    prompt=prompt, dag_json="[]", status="failed",
+                    total_duration_sec=time.time() - t_start,
+                ))
             return 1
         print(f"[Task Parser] Built DAG with {len(dag)} nodes:", flush=True)
         for node in dag:
@@ -268,29 +340,193 @@ async def amain(argv: list[str]) -> int:
             print(f"  - {node.task.id} [{node.task.capability_required}] depends_on: {deps_str}", flush=True)
 
     print(f"[Task Parser] {len(dag)} nodes to execute", flush=True)
+    if history and run_id:
+        print(f"[History]    run id: {run_id}", flush=True)
+        # Save initial run record so node FK constraint is satisfied
+        history.save_run(RunRecord(
+            id=run_id,
+            created_at=datetime.now(timezone.utc).isoformat(),
+            prompt=prompt,
+            dag_json=json.dumps([{
+                "id": n.task.id,
+                "capability": n.task.capability_required,
+                "depends_on": n.depends_on,
+            } for n in dag]),
+            status="in_progress",
+            total_duration_sec=0.0,
+        ))
 
-    # Parse --max-retries N (default 2)
-    max_retries = 2
-    for i, arg in enumerate(argv):
-        if arg == "--max-retries" and i + 1 < len(argv):
-            try:
-                max_retries = int(argv[i + 1])
-            except ValueError:
-                print(f"Error: --max-retries requires integer, got {argv[i + 1]!r}",
-                      file=sys.stderr)
-                return 2
+    # Run DAG (saves nodes to history if provided)
+    run_status = "completed"
+    try:
+        results = await run_dag(dag, router, max_retries=max_retries,
+                                history=history, run_id=run_id)
+    except NodeExecutionError as e:
+        print(f"[ERROR] {e}", file=sys.stderr, flush=True)
+        run_status = "failed"
+        results = {}
 
-    results = await run_dag(dag, router, max_retries=max_retries)
+    # Update run record with final status
+    if history and run_id:
+        history.save_run(RunRecord(
+            id=run_id,
+            created_at=datetime.now(timezone.utc).isoformat(),
+            prompt=prompt,
+            dag_json=json.dumps([{
+                "id": n.task.id,
+                "capability": n.task.capability_required,
+                "depends_on": n.depends_on,
+            } for n in dag]),
+            status=run_status,
+            total_duration_sec=time.time() - t_start,
+        ))
+        print(f"[History]    saved to ~/.orchestrator/history.db as run {run_id} "
+              f"({run_status})", flush=True)
+
+    if run_status == "failed":
+        return 1
+
     out_dir = write_output(prompt, results)
-
     print(f"\n[Result Merger] Outputs written to: {out_dir}", flush=True)
     print(f"[Result Merger] Final report:        {out_dir / 'report.md'}", flush=True)
     return 0
 
 
+def cmd_list(args) -> int:
+    """List recent runs."""
+    history = HistoryStore()
+    runs = history.list_runs(limit=args.limit)
+    if not runs:
+        print("No runs in history yet.")
+        return 0
+    print(f"{'ID':<10} {'CREATED':<20} {'STATUS':<10} {'DUR':<6}  PROMPT")
+    print("-" * 100)
+    for r in runs:
+        prompt_preview = r.prompt[:60] + "..." if len(r.prompt) > 60 else r.prompt
+        print(f"{r.id:<10} {r.created_at[:19]:<20} {r.status:<10} {r.total_duration_sec:>5.1f}s  {prompt_preview}")
+    return 0
+
+
+def cmd_show(args) -> int:
+    """Show details of a single run."""
+    history = HistoryStore()
+    run = history.get_run(args.run_id)
+    if not run:
+        print(f"Run '{args.run_id}' not found.", file=sys.stderr)
+        return 1
+
+    print(f"Run {run.id}")
+    print(f"  Created:     {run.created_at}")
+    print(f"  Status:      {run.status}")
+    print(f"  Duration:    {run.total_duration_sec:.2f}s")
+    print(f"  Prompt:      {run.prompt}")
+    print()
+
+    nodes = history.get_nodes(args.run_id)
+    if nodes:
+        print(f"Nodes ({len(nodes)}):")
+        for n in nodes:
+            err = f" — {n.error[:60]}" if n.error else ""
+            print(f"  - {n.node_id:<20} [{n.capability}] "
+                  f"attempts={n.attempts} worker={n.worker_used or '?'} "
+                  f"duration={n.duration_sec:.1f}s status={n.status}{err}")
+    return 0
+
+
+def cmd_rerun(args) -> int:
+    """Re-run a previous run with the same prompt."""
+    history = HistoryStore()
+    run = history.get_run(args.run_id)
+    if not run:
+        print(f"Run '{args.run_id}' not found.", file=sys.stderr)
+        return 1
+    print(f"[Re-run] using prompt from run {args.run_id}: {run.prompt[:80]}")
+    return asyncio.run(amain_run(
+        prompt=run.prompt,
+        use_hardcoded=False,
+        max_retries=args.max_retries,
+    ))
+
+
+def cmd_prune(args) -> int:
+    """Delete runs older than N days."""
+    history = HistoryStore()
+    deleted = history.prune_older_than(days=args.older_than)
+    print(f"Pruned {deleted} run(s) older than {args.older_than} days.")
+    return 0
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    """Build the top-level CLI argument parser with subcommands."""
+    parser = argparse.ArgumentParser(
+        prog="orchestrator",
+        description="AI Agent Orchestrator — multi-agent task runner with history",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    # run
+    run_p = sub.add_parser("run", help="Run a new task")
+    run_p.add_argument("prompt", nargs="*", help="Natural-language task description (required unless --hardcoded)")
+    run_p.add_argument("--hardcoded", action="store_true",
+                       help="Use Phase 1 hardcoded CSV_REPORT_DAG (skip LLM parser)")
+    run_p.add_argument("--max-retries", type=int, default=2,
+                       help="Per-node retry budget (default 2)")
+    run_p.add_argument("--no-history", action="store_true",
+                       help="Don't save this run to history DB")
+
+    # list
+    list_p = sub.add_parser("list", help="List recent runs")
+    list_p.add_argument("--limit", type=int, default=20, help="Max runs to show")
+
+    # show
+    show_p = sub.add_parser("show", help="Show details of a single run")
+    show_p.add_argument("run_id", help="The run id (8 hex chars)")
+
+    # re-run
+    rerun_p = sub.add_parser("re-run", help="Re-run with the same prompt as a previous run")
+    rerun_p.add_argument("run_id", help="The run id to re-run")
+    rerun_p.add_argument("--max-retries", type=int, default=2)
+
+    # prune
+    prune_p = sub.add_parser("prune", help="Delete old runs from history")
+    prune_p.add_argument("--older-than", type=int, default=30,
+                         help="Delete runs older than N days (default 30)")
+
+    return parser
+
+
 def main():
-    """Sync wrapper for `python -m entrypoints.cli`."""
-    exit_code = asyncio.run(amain(sys.argv[1:]))
+    """Entry point: parse args, dispatch to subcommand."""
+    parser = build_arg_parser()
+    args = parser.parse_args()
+
+    if args.command == "run":
+        if args.hardcoded:
+            # Hardcoded DAG has a fixed label; prompt arg is optional
+            prompt = " ".join(args.prompt).strip() or "Phase 1 hardcoded DAG: CSV → Markdown report"
+        else:
+            prompt = " ".join(args.prompt).strip()
+            if not prompt:
+                print("Error: prompt required unless --hardcoded", file=sys.stderr)
+                sys.exit(2)
+        exit_code = asyncio.run(amain_run(
+            prompt=prompt,
+            use_hardcoded=args.hardcoded,
+            max_retries=args.max_retries,
+            save_history=not args.no_history,
+        ))
+    elif args.command == "list":
+        exit_code = cmd_list(args)
+    elif args.command == "show":
+        exit_code = cmd_show(args)
+    elif args.command == "re-run":
+        exit_code = cmd_rerun(args)
+    elif args.command == "prune":
+        exit_code = cmd_prune(args)
+    else:
+        parser.print_help()
+        sys.exit(2)
+
     sys.exit(exit_code)
 
 
