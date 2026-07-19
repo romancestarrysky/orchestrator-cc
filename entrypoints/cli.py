@@ -104,11 +104,94 @@ def interpolate_context(template: str, results: dict[str, WorkerResult]) -> str:
     return out
 
 
-async def run_dag(dag: list[DAGNode], router: CapabilityRouter) -> dict[str, WorkerResult]:
-    """Execute nodes in dependency order with fallback on failure.
+async def execute_node_with_retry(
+    node: DAGNode,
+    results: dict[str, WorkerResult],
+    router: CapabilityRouter,
+    max_retries: int = 2,
+) -> WorkerResult:
+    """Execute a single DAG node with worker fallback + retry-with-feedback.
+
+    Phase 3 retry behavior:
+    - Try each matching Worker in priority order (worker fallback)
+    - If all Workers fail, retry the whole node with the error appended
+      to the prompt (gives the LLM a chance to self-correct)
+    - After max_retries+1 total attempts, raise NodeExecutionError
+
+    Note: code_execute-only nodes (only LocalPythonWorker) won't benefit from
+    retry-with-feedback since the LLM isn't re-invoked. The error feedback
+    is preserved in logs. Phase 4 could re-run upstream generators on
+    downstream failure.
+    """
+    interpolated_prompt = interpolate_context(node.task.prompt, results)
+    last_error: str | None = None
+    total_attempts = 0
+
+    # Check candidates up-front; NoCapabilityError should propagate immediately,
+    # not be retried max_retries+1 times.
+    candidates = router.route_all(node.task)
+    if not candidates:
+        # route_all returns []; re-invoke route() to get the proper exception
+        router.route(node.task)  # raises NoCapabilityError
+
+    print(f"[Executor] DAG node '{node.task.id}' (capability={node.task.capability_required})", flush=True)
+
+    for attempt in range(max_retries + 1):
+        if attempt == 0:
+            prompt = interpolated_prompt
+        else:
+            prompt = (
+                f"{interpolated_prompt}\n\n"
+                f"--- Retry {attempt}/{max_retries} ---\n"
+                f"Your previous attempt failed with this error:\n"
+                f"```\n{last_error or 'unknown error'}\n```\n"
+                f"Please fix the issue and try again."
+            )
+            print(f"[Executor] Retry {attempt}/{max_retries} for '{node.task.id}'", flush=True)
+
+        from dataclasses import replace as dc_replace
+        task = dc_replace(node.task, prompt=prompt)
+        # Re-fetch candidates with the new (potentially error-augmented) task
+        candidates = router.route_all(task)
+
+        for worker in candidates:
+            total_attempts += 1
+            print(f"[Router]   → {worker.name} (attempt {total_attempts})", flush=True)
+
+            t0 = time.time()
+            result = await worker.execute(task)
+            elapsed = time.time() - t0
+
+            if result.success:
+                print(f"[OK]       {node.task.id} done in {elapsed:.1f}s "
+                      f"({len(result.output)} chars)", flush=True)
+                return result
+
+            # Worker-level failure
+            print(f"[FAIL]     {worker.name} failed: {result.error}", flush=True)
+            last_error = result.error
+
+    # All retries exhausted
+    raise NodeExecutionError(
+        f"node '{node.task.id}' failed after {max_retries + 1} attempts "
+        f"({len(candidates) * (max_retries + 1)} worker executions); "
+        f"last error: {last_error}"
+    )
+
+
+class NodeExecutionError(Exception):
+    """Raised when a DAG node fails all retry attempts."""
+
+
+async def run_dag(
+    dag: list[DAGNode],
+    router: CapabilityRouter,
+    max_retries: int = 2,
+) -> dict[str, WorkerResult]:
+    """Execute nodes in dependency order with fallback + retry on failure.
 
     Phase 2: tries each matching Worker in priority order before giving up.
-    Falls back if a Worker fails (e.g., vLLM down → try Claude).
+    Phase 3: also retries the whole node with error feedback (LLM can self-correct).
     """
     results: dict[str, WorkerResult] = {}
     completed: set[str] = set()
@@ -118,41 +201,14 @@ async def run_dag(dag: list[DAGNode], router: CapabilityRouter) -> dict[str, Wor
         for dep in node.depends_on:
             assert dep in completed, f"Dependency {dep} not completed before {node.task.id}"
 
-        # Build an interpolated copy of the task — never mutate the original
-        from dataclasses import replace as dc_replace
-        interpolated_prompt = interpolate_context(node.task.prompt, results)
-        task = dc_replace(node.task, prompt=interpolated_prompt)
-
-        print(f"[Executor] DAG node '{task.id}' (capability={task.capability_required})", flush=True)
-        candidates = router.route_all(task)
-        if not candidates:
-            print(f"[ERROR]    No worker has capability '{task.capability_required}'",
-                  file=sys.stderr, flush=True)
+        try:
+            result = await execute_node_with_retry(node, results, router, max_retries)
+        except NodeExecutionError as e:
+            print(f"[ERROR] {e}", file=sys.stderr, flush=True)
             sys.exit(1)
 
-        last_error = None
-        for worker in candidates:
-            print(f"[Router]   → {worker.name}", flush=True)
-
-            t0 = time.time()
-            result = await worker.execute(task)
-            elapsed = time.time() - t0
-
-            if result.success:
-                results[task.id] = result
-                completed.add(task.id)
-                print(f"[OK]       {task.id} done in {elapsed:.1f}s ({len(result.output)} chars)", flush=True)
-                last_error = None
-                break
-
-            # Failure: log and try next worker
-            print(f"[FAIL]     {worker.name} failed: {result.error}", flush=True)
-            last_error = result.error
-        else:
-            # All workers failed
-            print(f"[ERROR]    {task.id} failed after {len(candidates)} attempts. "
-                  f"Last error: {last_error}", file=sys.stderr, flush=True)
-            sys.exit(1)
+        results[node.task.id] = result
+        completed.add(node.task.id)
 
     return results
 
@@ -178,7 +234,8 @@ async def amain(argv: list[str]) -> int:
     """Async main; returns exit code."""
     if len(argv) < 2 or argv[0] != "run":
         print(
-            'Usage: python -m entrypoints.cli run "<natural language task>" [--hardcoded]',
+            'Usage: python -m entrypoints.cli run "<natural language task>" '
+            '[--hardcoded] [--max-retries N]',
             file=sys.stderr,
         )
         return 2
@@ -211,7 +268,19 @@ async def amain(argv: list[str]) -> int:
             print(f"  - {node.task.id} [{node.task.capability_required}] depends_on: {deps_str}", flush=True)
 
     print(f"[Task Parser] {len(dag)} nodes to execute", flush=True)
-    results = await run_dag(dag, router)
+
+    # Parse --max-retries N (default 2)
+    max_retries = 2
+    for i, arg in enumerate(argv):
+        if arg == "--max-retries" and i + 1 < len(argv):
+            try:
+                max_retries = int(argv[i + 1])
+            except ValueError:
+                print(f"Error: --max-retries requires integer, got {argv[i + 1]!r}",
+                      file=sys.stderr)
+                return 2
+
+    results = await run_dag(dag, router, max_retries=max_retries)
     out_dir = write_output(prompt, results)
 
     print(f"\n[Result Merger] Outputs written to: {out_dir}", flush=True)
