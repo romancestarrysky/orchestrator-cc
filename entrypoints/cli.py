@@ -492,6 +492,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     prune_p.add_argument("--older-than", type=int, default=30,
                          help="Delete runs older than N days (default 30)")
 
+    # shell
+    sub.add_parser("shell", help="Start interactive shell (recommended for daily use)")
+
     return parser
 
 
@@ -523,6 +526,10 @@ def main():
         exit_code = cmd_rerun(args)
     elif args.command == "prune":
         exit_code = cmd_prune(args)
+    elif args.command == "shell":
+        from entrypoints.shell import repl
+        repl()
+        return 0
     else:
         parser.print_help()
         sys.exit(2)
