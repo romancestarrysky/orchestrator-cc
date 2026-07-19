@@ -1,11 +1,19 @@
 """LocalVllmQwenWorker: calls a local vLLM server (OpenAI-compatible API).
 
-Default base_url points to the local Qwen deployment. Override via constructor
-for other vLLM instances.
+Configuration via environment variables (override defaults):
+- VLLM_BASE_URL: defaults to "http://localhost:8000/v1"
+- VLLM_MODEL: defaults to "Qwen/Qwen3.6-35B-A3B"
+
+Constructor args take precedence over env vars (for testing).
 """
+import os
+
 import httpx
 
 from .base import HealthStatus, SubTask, Worker, WorkerResult
+
+DEFAULT_BASE_URL = "http://localhost:8000/v1"
+DEFAULT_MODEL = "Qwen/Qwen3.6-35B-A3B"
 
 
 class LocalVllmQwenWorker:
@@ -16,11 +24,11 @@ class LocalVllmQwenWorker:
 
     def __init__(
         self,
-        base_url: str = "http://localhost:8000/v1",
-        model: str = "Qwen/Qwen3.6-35B-A3B",
+        base_url: str | None = None,
+        model: str | None = None,
     ):
-        self.base_url = base_url.rstrip("/")
-        self.model = model
+        self.base_url = (base_url or os.environ.get("VLLM_BASE_URL", DEFAULT_BASE_URL)).rstrip("/")
+        self.model = model or os.environ.get("VLLM_MODEL", DEFAULT_MODEL)
 
     async def execute(self, task: SubTask) -> WorkerResult:
         try:

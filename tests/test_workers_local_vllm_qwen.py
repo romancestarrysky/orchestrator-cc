@@ -29,6 +29,40 @@ def test_vllm_worker_custom_base_url():
     assert w.model == "custom-model"
 
 
+def test_vllm_worker_env_var_base_url(monkeypatch):
+    """VLLM_BASE_URL env var should be honored when constructor arg is None."""
+    monkeypatch.setenv("VLLM_BASE_URL", "http://env-host:7777/v1")
+    monkeypatch.delenv("VLLM_MODEL", raising=False)
+    w = LocalVllmQwenWorker()
+    assert w.base_url == "http://env-host:7777/v1"
+
+
+def test_vllm_worker_env_var_model(monkeypatch):
+    """VLLM_MODEL env var should be honored when constructor arg is None."""
+    monkeypatch.setenv("VLLM_MODEL", "env-model-name")
+    monkeypatch.delenv("VLLM_BASE_URL", raising=False)
+    w = LocalVllmQwenWorker()
+    assert w.model == "env-model-name"
+
+
+def test_vllm_worker_constructor_overrides_env(monkeypatch):
+    """Constructor args should take precedence over env vars."""
+    monkeypatch.setenv("VLLM_BASE_URL", "http://env-host:7777/v1")
+    monkeypatch.setenv("VLLM_MODEL", "env-model")
+    w = LocalVllmQwenWorker(base_url="http://explicit:1234/v1", model="explicit-model")
+    assert w.base_url == "http://explicit:1234/v1"
+    assert w.model == "explicit-model"
+
+
+def test_vllm_worker_default_when_no_env(monkeypatch):
+    """Defaults apply when no env vars and no constructor args."""
+    monkeypatch.delenv("VLLM_BASE_URL", raising=False)
+    monkeypatch.delenv("VLLM_MODEL", raising=False)
+    w = LocalVllmQwenWorker()
+    assert w.base_url == "http://localhost:8000/v1"
+    assert w.model == "Qwen/Qwen3.6-35B-A3B"
+
+
 async def test_execute_success(monkeypatch):
     """execute() should POST to /chat/completions, return success with content."""
     w = LocalVllmQwenWorker()
