@@ -23,6 +23,8 @@ from workers.base import SubTask, WorkerResult
 from workers.claude_code import ClaudeCodeWorker
 from workers.local_python import LocalPythonWorker
 from workers.local_vllm_qwen import LocalVllmQwenWorker
+from workers.mimo_code import MimoCodeWorker
+from workers.opencode import OpenCodeWorker
 
 
 CSV_REPORT_DAG: list[DAGNode] = [
@@ -72,6 +74,8 @@ CSV_REPORT_DAG: list[DAGNode] = [
 def build_router() -> CapabilityRouter:
     return CapabilityRouter([
         ClaudeCodeWorker(),
+        OpenCodeWorker(),
+        MimoCodeWorker(),
         LocalPythonWorker(),
         LocalVllmQwenWorker(),
     ])
