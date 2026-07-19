@@ -102,9 +102,10 @@ def interpolate_context(template: str, results: dict[str, WorkerResult]) -> str:
 
 
 async def run_dag(dag: list[DAGNode], router: CapabilityRouter) -> dict[str, WorkerResult]:
-    """Execute nodes in dependency order. Phase 1: sequential only.
+    """Execute nodes in dependency order with fallback on failure.
 
-    IMPORTANT: deep-copy the DAG so we never mutate the caller's list.
+    Phase 2: tries each matching Worker in priority order before giving up.
+    Falls back if a Worker fails (e.g., vLLM down → try Claude).
     """
     results: dict[str, WorkerResult] = {}
     completed: set[str] = set()
@@ -120,20 +121,35 @@ async def run_dag(dag: list[DAGNode], router: CapabilityRouter) -> dict[str, Wor
         task = dc_replace(node.task, prompt=interpolated_prompt)
 
         print(f"[Executor] DAG node '{task.id}' (capability={task.capability_required})", flush=True)
-        worker = router.route(task)
-        print(f"[Router]   → {worker.name}", flush=True)
-
-        t0 = time.time()
-        result = await worker.execute(task)
-        elapsed = time.time() - t0
-
-        if not result.success:
-            print(f"[ERROR]    {task.id} failed: {result.error}", file=sys.stderr, flush=True)
+        candidates = router.route_all(task)
+        if not candidates:
+            print(f"[ERROR]    No worker has capability '{task.capability_required}'",
+                  file=sys.stderr, flush=True)
             sys.exit(1)
 
-        results[task.id] = result
-        completed.add(task.id)
-        print(f"[OK]       {task.id} done in {elapsed:.1f}s ({len(result.output)} chars)", flush=True)
+        last_error = None
+        for worker in candidates:
+            print(f"[Router]   → {worker.name}", flush=True)
+
+            t0 = time.time()
+            result = await worker.execute(task)
+            elapsed = time.time() - t0
+
+            if result.success:
+                results[task.id] = result
+                completed.add(task.id)
+                print(f"[OK]       {task.id} done in {elapsed:.1f}s ({len(result.output)} chars)", flush=True)
+                last_error = None
+                break
+
+            # Failure: log and try next worker
+            print(f"[FAIL]     {worker.name} failed: {result.error}", flush=True)
+            last_error = result.error
+        else:
+            # All workers failed
+            print(f"[ERROR]    {task.id} failed after {len(candidates)} attempts. "
+                  f"Last error: {last_error}", file=sys.stderr, flush=True)
+            sys.exit(1)
 
     return results
 

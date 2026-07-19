@@ -78,3 +78,34 @@ def test_router_with_empty_worker_list():
     task = SubTask(id="t1", capability_required="code", prompt="x")
     with pytest.raises(NoCapabilityError):
         router.route(task)
+
+
+def test_route_all_returns_all_matches():
+    """route_all() returns ALL Workers matching, in priority order."""
+    router = CapabilityRouter([
+        _stub_worker("first", {"code"}),
+        _stub_worker("second", {"code"}),
+        _stub_worker("third", {"reasoning"}),
+    ])
+    task = SubTask(id="t1", capability_required="code", prompt="x")
+    matches = router.route_all(task)
+    assert len(matches) == 2
+    assert matches[0].name == "first"
+    assert matches[1].name == "second"
+
+
+def test_route_all_empty_when_no_match():
+    """route_all() returns empty list when no match (does not raise)."""
+    router = CapabilityRouter([
+        _stub_worker("a", {"code"}),
+    ])
+    task = SubTask(id="t1", capability_required="vision", prompt="x")
+    matches = router.route_all(task)
+    assert matches == []
+
+
+def test_route_all_empty_when_no_workers():
+    """route_all() with empty worker list returns empty list (not raise)."""
+    router = CapabilityRouter([])
+    task = SubTask(id="t1", capability_required="code", prompt="x")
+    assert router.route_all(task) == []
