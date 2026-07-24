@@ -15,7 +15,7 @@ DAG_SYSTEM_PROMPT = """You are a task decomposition assistant. Given a natural l
 
 Each subtask:
 - id: short snake_case identifier
-- capability_required: one of [code_generate, code_execute, reasoning, long_context, general]
+- capability_required: one of [code_generate, code_execute, reasoning, long_context, general, multi_agent_orchestration]
 - prompt: clear instruction for the worker. Can reference upstream nodes via ${node_id.output}
 - depends_on: list of upstream node ids this depends on (empty for first nodes)
 
@@ -25,6 +25,7 @@ Capability guide:
 - reasoning: think, analyze, format text, generate reports
 - long_context: handle large documents
 - general: fallback for ambiguous cases
+- multi_agent_orchestration: route to OpenFugu (a meta-orchestrator that internally coordinates a worker pool); pick this for tasks that benefit from internal multi-step agent dispatch rather than a single LLM completion (e.g. "decompose into a multi-agent plan")
 
 Output ONLY valid JSON in this exact format:
 {"nodes": [{"id": "...", "capability_required": "...", "prompt": "...", "depends_on": [...]}]}
@@ -47,6 +48,10 @@ VALID_CAPABILITIES = frozenset({
     "reasoning",
     "long_context",
     "general",
+    # Phase 6+: routes to OpenFuguWorker (multi-agent orchestrator as a
+    # single model). Use when a task benefits from internal worker-pool
+    # routing rather than a direct LLM completion.
+    "multi_agent_orchestration",
 })
 
 

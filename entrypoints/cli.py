@@ -35,6 +35,7 @@ from workers.local_python import LocalPythonWorker
 from workers.local_vllm_qwen import LocalVllmQwenWorker
 from workers.mimo_code import MimoCodeWorker
 from workers.opencode import OpenCodeWorker
+from workers.openfugu import OpenFuguWorker
 
 
 CSV_REPORT_DAG: list[DAGNode] = [
@@ -82,8 +83,15 @@ CSV_REPORT_DAG: list[DAGNode] = [
 
 
 def build_router() -> CapabilityRouter:
+    # OpenFuguWorker is positioned right after ClaudeCodeWorker so:
+    # - For "multi_agent_orchestration" tasks it's the only matching worker
+    #   (CapabilityRouter.route_all() returns all matches, Claude won't appear),
+    #   so this is the primary routing target.
+    # - For "reasoning" / "general" tasks it gets second crack after Claude,
+    #   giving ClaudeCodeWorker first refusal as the gold-standard default.
     return CapabilityRouter([
         ClaudeCodeWorker(),
+        OpenFuguWorker(),
         HermesWorker(),
         OpenCodeWorker(),
         MimoCodeWorker(),

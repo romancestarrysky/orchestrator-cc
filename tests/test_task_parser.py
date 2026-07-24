@@ -340,3 +340,31 @@ async def test_parser_backward_compat_single_worker():
     assert parser.primary_worker is llm
     nodes = await parser.parse("anything")
     assert len(nodes) == 1
+
+
+def test_multi_agent_orchestration_in_valid_capabilities():
+    """VALID_CAPABILITIES must include 'multi_agent_orchestration' (Phase 6+).
+
+    Otherwise OpenFuguWorker (which advertises this capability) is unreachable
+    from natural language via the LLM parser, even though build_router()
+    registers it. Locked-in here so a future cleanup of VALID_CAPABILITIES
+    doesn't silently drop OpenFugu routing.
+    """
+    from parsing.task_parser import VALID_CAPABILITIES
+    assert "multi_agent_orchestration" in VALID_CAPABILITIES
+
+
+async def test_parse_multi_agent_orchestration_capability_accepted():
+    """LLM-returned node with multi_agent_orchestration is accepted (no error)."""
+    llm_json = json.dumps({
+        "nodes": [
+            {"id": "plan_step",
+             "capability_required": "multi_agent_orchestration",
+             "prompt": "Decompose this into a multi-agent plan",
+             "depends_on": []},
+        ]
+    })
+    parser = TaskParser(make_stub_llm([llm_json]))
+    nodes = await parser.parse("any prompt")
+    assert len(nodes) == 1
+    assert nodes[0].task.capability_required == "multi_agent_orchestration"
