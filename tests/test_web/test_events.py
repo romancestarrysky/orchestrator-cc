@@ -27,7 +27,10 @@ async def test_unsubscribe_stops_events():
     await bus.publish("r1", OrchestratorEvent(
         type="x", run_id="r1", timestamp="t", data={}
     ))
-    assert q.empty()
+    # Queue is closed on unsubscribe; await should raise _QueueClosed
+    from web.events import _QueueClosed
+    with pytest.raises(_QueueClosed):
+        await asyncio.wait_for(q.get(), timeout=0.5)
 
 
 @pytest.mark.asyncio
@@ -38,8 +41,14 @@ async def test_per_run_isolation():
     await bus.publish("r1", OrchestratorEvent(
         type="x", run_id="r1", timestamp="t", data={}
     ))
-    assert not q1.empty()
-    assert q2.empty()
+    received1 = await asyncio.wait_for(q1.get(), timeout=0.5)
+    assert received1.type == "x"
+    # q2 has no events
+    try:
+        await asyncio.wait_for(q2.get(), timeout=0.1)
+        assert False, "q2 should not have received events"
+    except asyncio.TimeoutError:
+        pass  # Expected
 
 
 @pytest.mark.asyncio
@@ -50,8 +59,10 @@ async def test_multiple_subscribers_same_run():
     await bus.publish("r1", OrchestratorEvent(
         type="x", run_id="r1", timestamp="t", data={}
     ))
-    assert not q1.empty()
-    assert not q2.empty()
+    received1 = await asyncio.wait_for(q1.get(), timeout=0.5)
+    received2 = await asyncio.wait_for(q2.get(), timeout=0.5)
+    assert received1.type == "x"
+    assert received2.type == "x"
 
 
 @pytest.mark.asyncio

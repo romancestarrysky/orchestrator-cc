@@ -406,6 +406,7 @@ async def amain_run(
     max_retries: int,
     save_history: bool = True,
     on_event: Callable[[OrchestratorEvent], Awaitable[None]] | None = None,
+    run_id: str | None = None,
 ) -> int:
     """Run a single orchestrator task. Returns exit code.
 
@@ -416,10 +417,14 @@ async def amain_run(
     `on_event` is an optional async callback that receives OrchestratorEvent
     events during the run. When None (default), behavior is byte-identical
     to the pre-callback CLI (every print still happens).
+    `run_id` is an optional pre-generated run id. When provided and
+    save_history is True, this id is used instead of generating a new one
+    (used by the Web UI to coordinate event-bus subscriptions).
     """
     router = build_router()
     history = HistoryStore() if save_history else None
-    run_id = history.new_run_id() if history else None
+    if run_id is None and history is not None:
+        run_id = history.new_run_id()
     # Synthetic id when no history (so events still have a stable run_id).
     effective_run_id = run_id or "cli"
     t_start = time.time()

@@ -1,15 +1,45 @@
 """REST routes for run lifecycle."""
 from __future__ import annotations
 import asyncio
+import threading
+from datetime import datetime, timezone
 from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from entrypoints.cli import amain_run
-from history.store import HistoryStore
+from history.store import HistoryStore, RunRecord
 from web.app import get_event_bus
 
 router = APIRouter(prefix="/api/runs", tags=["runs"])
+
+
+# Background runner threads. Each run gets its own thread+loop so that the
+# orchestrator can progress independently of the FastAPI request scope.
+# (TestClient/BlockingPortal tears down the per-request loop after the
+# response is sent; a fresh thread keeps the runner alive for tests and
+# also for any production deployment that uses a sync WSGI bridge.)
+_runner_threads: dict[str, threading.Thread] = {}
+
+
+def _run_in_thread(run_id: str, prompt: str, hardcoded: bool, max_retries: int) -> None:
+    """Run amain_run in a dedicated thread with its own event loop."""
+    bus = get_event_bus()
+
+    async def _runner() -> None:
+        try:
+            await amain_run(
+                prompt=prompt,
+                use_hardcoded=hardcoded,
+                max_retries=max_retries,
+                save_history=True,
+                on_event=lambda e: bus.publish(run_id, e),
+                run_id=run_id,
+            )
+        except Exception:
+            pass
+
+    asyncio.run(_runner())
 
 
 class CreateRunRequest(BaseModel):
@@ -30,18 +60,25 @@ async def create_run(req: CreateRunRequest):
 
     history = HistoryStore()
     run_id = history.new_run_id()
-    bus = get_event_bus()
 
-    async def _runner():
-        await amain_run(
-            prompt=req.prompt,
-            use_hardcoded=req.hardcoded,
-            max_retries=req.max_retries,
-            save_history=True,
-            on_event=lambda e: bus.publish(run_id, e),
-        )
+    # Pre-create the run record so GET /api/runs/{id} works immediately,
+    # before the background thread reaches its own save_run() call.
+    history.save_run(RunRecord(
+        id=run_id,
+        created_at=datetime.now(timezone.utc).isoformat(),
+        prompt=req.prompt,
+        dag_json="[]",
+        status="in_progress",
+        total_duration_sec=0.0,
+    ))
 
-    asyncio.create_task(_runner())
+    t = threading.Thread(
+        target=_run_in_thread,
+        args=(run_id, req.prompt, req.hardcoded, req.max_retries),
+        daemon=True,
+    )
+    t.start()
+    _runner_threads[run_id] = t
 
     return CreateRunResponse(
         run_id=run_id,
