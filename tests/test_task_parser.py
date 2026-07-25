@@ -368,3 +368,31 @@ async def test_parse_multi_agent_orchestration_capability_accepted():
     nodes = await parser.parse("any prompt")
     assert len(nodes) == 1
     assert nodes[0].task.capability_required == "multi_agent_orchestration"
+
+
+def test_workflow_dag_generation_in_valid_capabilities():
+    """VALID_CAPABILITIES must include 'workflow_dag_generation' (Phase 7).
+
+    Otherwise ConductorWorker (which advertises this capability) is unreachable
+    from natural language via the LLM parser, even though build_router()
+    registers it. Locked-in here so a future cleanup of VALID_CAPABILITIES
+    doesn't silently drop Conductor routing.
+    """
+    from parsing.task_parser import VALID_CAPABILITIES
+    assert "workflow_dag_generation" in VALID_CAPABILITIES
+
+
+async def test_parse_workflow_dag_generation_capability_accepted():
+    """LLM-returned node with workflow_dag_generation is accepted (no error)."""
+    llm_json = json.dumps({
+        "nodes": [
+            {"id": "build_workflow",
+             "capability_required": "workflow_dag_generation",
+             "prompt": "Build a multi-step plan with dependencies",
+             "depends_on": []},
+        ]
+    })
+    parser = TaskParser(make_stub_llm([llm_json]))
+    nodes = await parser.parse("any prompt")
+    assert len(nodes) == 1
+    assert nodes[0].task.capability_required == "workflow_dag_generation"

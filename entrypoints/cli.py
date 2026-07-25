@@ -30,6 +30,7 @@ from parsing.task_parser import TaskParser, TaskParserError
 from routing.capability_router import CapabilityRouter
 from workers.base import SubTask, WorkerResult
 from workers.claude_code import ClaudeCodeWorker
+from workers.conductor import ConductorWorker
 from workers.hermes import HermesWorker
 from workers.local_python import LocalPythonWorker
 from workers.local_vllm_qwen import LocalVllmQwenWorker
@@ -83,14 +84,20 @@ CSV_REPORT_DAG: list[DAGNode] = [
 
 
 def build_router() -> CapabilityRouter:
-    # OpenFuguWorker is positioned right after ClaudeCodeWorker so:
-    # - For "multi_agent_orchestration" tasks it's the only matching worker
-    #   (CapabilityRouter.route_all() returns all matches, Claude won't appear),
-    #   so this is the primary routing target.
-    # - For "reasoning" / "general" tasks it gets second crack after Claude,
-    #   giving ClaudeCodeWorker first refusal as the gold-standard default.
+    # Worker priority:
+    #  1. ClaudeCodeWorker (gold standard for reasoning/code_generate)
+    #  2. ConductorWorker (Phase 7+: workflow DAG generation)
+    #  3. OpenFuguWorker (Phase 6: TRINITY mini multi-agent orchestrator)
+    #  4. HermesWorker, OpenCodeWorker, MimoCodeWorker (other CLI fallbacks)
+    #  5. LocalPythonWorker (code_execute sandbox)
+    #  6. LocalVllmQwenWorker (last-resort local reasoning LLM)
+    #
+    # Conductor has workflow_dag_generation that no other worker serves, so
+    # it is the SOLE match for that capability (CapabilityRouter.route_all
+    # returns all matches; only Conductor will appear).
     return CapabilityRouter([
         ClaudeCodeWorker(),
+        ConductorWorker(),
         OpenFuguWorker(),
         HermesWorker(),
         OpenCodeWorker(),

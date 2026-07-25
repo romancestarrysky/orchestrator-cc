@@ -15,7 +15,7 @@ DAG_SYSTEM_PROMPT = """You are a task decomposition assistant. Given a natural l
 
 Each subtask:
 - id: short snake_case identifier
-- capability_required: one of [code_generate, code_execute, reasoning, long_context, general, multi_agent_orchestration]
+- capability_required: one of [code_generate, code_execute, reasoning, long_context, general, multi_agent_orchestration, workflow_dag_generation]
 - prompt: clear instruction for the worker. Can reference upstream nodes via ${node_id.output}
 - depends_on: list of upstream node ids this depends on (empty for first nodes)
 
@@ -26,6 +26,7 @@ Capability guide:
 - long_context: handle large documents
 - general: fallback for ambiguous cases
 - multi_agent_orchestration: route to OpenFugu (a meta-orchestrator that internally coordinates a worker pool); pick this for tasks that benefit from internal multi-step agent dispatch rather than a single LLM completion (e.g. "decompose into a multi-agent plan")
+- workflow_dag_generation: route to OpenFugu-Ultra Conductor (a single LLM call emits a 3-list workflow — model_id / subtasks / access_list — which is then executed as a DAG with explicit per-step visibility); pick this for tasks that need planning-then-execution flow with explicit dependency structure (e.g. "build a multi-step plan with dependencies")
 
 Output ONLY valid JSON in this exact format:
 {"nodes": [{"id": "...", "capability_required": "...", "prompt": "...", "depends_on": [...]}]}
@@ -52,6 +53,11 @@ VALID_CAPABILITIES = frozenset({
     # single model). Use when a task benefits from internal worker-pool
     # routing rather than a direct LLM completion.
     "multi_agent_orchestration",
+    # Phase 7: routes to ConductorWorker (OpenFugu-Ultra Conductor that
+    # generates and executes a 3-list workflow DAG in one shot, with explicit
+    # per-step visibility). Use for tasks that need planning-then-execution
+    # flow with explicit dependency structure.
+    "workflow_dag_generation",
 })
 
 
