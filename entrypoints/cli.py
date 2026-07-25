@@ -23,11 +23,13 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Awaitable, Callable
 
 from entrypoints.dag import DAGNode
 from history import HistoryStore, NodeRecord, RunRecord
 from parsing.task_parser import TaskParser, TaskParserError
 from routing.capability_router import CapabilityRouter
+from web.events import OrchestratorEvent
 from workers.base import SubTask, WorkerResult
 from workers.claude_code import ClaudeCodeWorker
 from workers.conductor import ConductorWorker
@@ -37,6 +39,23 @@ from workers.local_vllm_qwen import LocalVllmQwenWorker
 from workers.mimo_code import MimoCodeWorker
 from workers.opencode import OpenCodeWorker
 from workers.openfugu import OpenFuguWorker
+
+
+def _emit_or_print(
+    on_event: Callable[[OrchestratorEvent], Awaitable[None]] | None,
+    event: OrchestratorEvent,
+    print_msg: str | None = None,
+) -> None:
+    """If on_event is provided, schedule it as a task; otherwise print the message.
+
+    When on_event is None, behavior is byte-identical to a plain print.
+    When on_event is set, the callback fires as a background task AND the
+    message is still printed (so the CLI path stays unchanged).
+    """
+    if on_event is not None:
+        asyncio.create_task(on_event(event))
+    if print_msg is not None:
+        print(print_msg, flush=True)
 
 
 CSV_REPORT_DAG: list[DAGNode] = [
@@ -162,6 +181,8 @@ async def execute_node_with_retry(
     results: dict[str, WorkerResult],
     router: CapabilityRouter,
     max_retries: int = 2,
+    on_event: Callable[[OrchestratorEvent], Awaitable[None]] | None = None,
+    run_id: str | None = None,
 ) -> NodeExecution:
     """Execute a single DAG node with worker fallback + retry-with-feedback.
 
@@ -178,6 +199,7 @@ async def execute_node_with_retry(
     last_error: str | None = None
     total_attempts = 0
     t_node_start = time.time()
+    effective_run_id = run_id or "cli"
 
     # Check candidates up-front; NoCapabilityError should propagate immediately.
     candidates = router.route_all(node.task)
@@ -201,6 +223,21 @@ async def execute_node_with_retry(
                 f"Please fix the issue and try again."
             )
             print(f"[Executor] Retry {attempt}/{max_retries} for '{node.task.id}'", flush=True)
+            if on_event is not None:
+                _emit_or_print(
+                    on_event,
+                    OrchestratorEvent.now(
+                        "node.retry",
+                        effective_run_id,
+                        {
+                            "node_id": node.task.id,
+                            "capability": node.task.capability_required,
+                            "attempt": attempt,
+                            "max_retries": max_retries,
+                            "error": last_error,
+                        },
+                    ),
+                )
 
         from dataclasses import replace as dc_replace
         task = dc_replace(node.task, prompt=prompt)
@@ -209,6 +246,20 @@ async def execute_node_with_retry(
         for worker in candidates:
             total_attempts += 1
             print(f"[Router]   → {worker.name} (attempt {total_attempts})", flush=True)
+            if on_event is not None:
+                _emit_or_print(
+                    on_event,
+                    OrchestratorEvent.now(
+                        "node.started",
+                        effective_run_id,
+                        {
+                            "node_id": node.task.id,
+                            "capability": node.task.capability_required,
+                            "worker": worker.name,
+                            "attempt": total_attempts,
+                        },
+                    ),
+                )
 
             t0 = time.time()
             result = await worker.execute(task)
@@ -217,6 +268,22 @@ async def execute_node_with_retry(
             if result.success:
                 print(f"[OK]       {node.task.id} done in {elapsed:.1f}s "
                       f"({len(result.output)} chars)", flush=True)
+                if on_event is not None:
+                    _emit_or_print(
+                        on_event,
+                        OrchestratorEvent.now(
+                            "node.completed",
+                            effective_run_id,
+                            {
+                                "node_id": node.task.id,
+                                "capability": node.task.capability_required,
+                                "worker": worker.name,
+                                "attempt": total_attempts,
+                                "duration_sec": elapsed,
+                                "output_chars": len(result.output),
+                            },
+                        ),
+                    )
                 return NodeExecution(
                     result=result,
                     attempts=total_attempts,
@@ -225,6 +292,21 @@ async def execute_node_with_retry(
                 )
 
             print(f"[FAIL]     {worker.name} failed: {result.error}", flush=True)
+            if on_event is not None:
+                _emit_or_print(
+                    on_event,
+                    OrchestratorEvent.now(
+                        "node.failed",
+                        effective_run_id,
+                        {
+                            "node_id": node.task.id,
+                            "capability": node.task.capability_required,
+                            "worker": worker.name,
+                            "attempt": total_attempts,
+                            "error": result.error,
+                        },
+                    ),
+                )
             last_error = result.error
             last_worker = worker.name
             last_result = result
@@ -249,6 +331,7 @@ async def run_dag(
     max_retries: int = 2,
     history: HistoryStore | None = None,
     run_id: str | None = None,
+    on_event: Callable[[OrchestratorEvent], Awaitable[None]] | None = None,
 ) -> dict[str, WorkerResult]:
     """Execute nodes in dependency order with fallback + retry on failure.
 
@@ -266,7 +349,10 @@ async def run_dag(
         for dep in node.depends_on:
             assert dep in completed, f"Dependency {dep} not completed before {node.task.id}"
 
-        execution = await execute_node_with_retry(node, results, router, max_retries)
+        execution = await execute_node_with_retry(
+            node, results, router, max_retries,
+            on_event=on_event, run_id=run_id,
+        )
 
         # Save to history if available
         if history and run_id:
@@ -319,6 +405,7 @@ async def amain_run(
     use_hardcoded: bool,
     max_retries: int,
     save_history: bool = True,
+    on_event: Callable[[OrchestratorEvent], Awaitable[None]] | None = None,
 ) -> int:
     """Run a single orchestrator task. Returns exit code.
 
@@ -326,17 +413,54 @@ async def amain_run(
     `use_hardcoded` skips the LLM parser.
     `max_retries` is per-node retry budget.
     `save_history` toggles DB persistence (default on).
+    `on_event` is an optional async callback that receives OrchestratorEvent
+    events during the run. When None (default), behavior is byte-identical
+    to the pre-callback CLI (every print still happens).
     """
     router = build_router()
     history = HistoryStore() if save_history else None
     run_id = history.new_run_id() if history else None
+    # Synthetic id when no history (so events still have a stable run_id).
+    effective_run_id = run_id or "cli"
     t_start = time.time()
+
+    if on_event is not None:
+        _emit_or_print(
+            on_event,
+            OrchestratorEvent.now(
+                "run.started",
+                effective_run_id,
+                {
+                    "prompt": prompt,
+                    "use_hardcoded": use_hardcoded,
+                    "max_retries": max_retries,
+                },
+            ),
+        )
 
     if use_hardcoded:
         dag = CSV_REPORT_DAG
         print(f"[Task Parser] Using hardcoded DAG ({len(dag)} nodes)", flush=True)
+        if on_event is not None:
+            _emit_or_print(
+                on_event,
+                OrchestratorEvent.now(
+                    "parser.completed",
+                    effective_run_id,
+                    {"dag": [{
+                        "id": n.task.id,
+                        "capability": n.task.capability_required,
+                        "depends_on": n.depends_on,
+                    } for n in dag]},
+                ),
+            )
     else:
         print(f"[Task Parser] Decomposing natural language task via LLM...", flush=True)
+        if on_event is not None:
+            _emit_or_print(
+                on_event,
+                OrchestratorEvent.now("parser.started", effective_run_id, {}),
+            )
         parser = build_task_parser(router)
         try:
             dag = await parser.parse(prompt)
@@ -348,11 +472,33 @@ async def amain_run(
                     prompt=prompt, dag_json="[]", status="failed",
                     total_duration_sec=time.time() - t_start,
                 ))
+            if on_event is not None:
+                _emit_or_print(
+                    on_event,
+                    OrchestratorEvent.now(
+                        "run.failed",
+                        effective_run_id,
+                        {"error": str(e), "phase": "parser"},
+                    ),
+                )
             return 1
         print(f"[Task Parser] Built DAG with {len(dag)} nodes:", flush=True)
         for node in dag:
             deps_str = ", ".join(node.depends_on) if node.depends_on else "(root)"
             print(f"  - {node.task.id} [{node.task.capability_required}] depends_on: {deps_str}", flush=True)
+        if on_event is not None:
+            _emit_or_print(
+                on_event,
+                OrchestratorEvent.now(
+                    "parser.completed",
+                    effective_run_id,
+                    {"dag": [{
+                        "id": n.task.id,
+                        "capability": n.task.capability_required,
+                        "depends_on": n.depends_on,
+                    } for n in dag]},
+                ),
+            )
 
     print(f"[Task Parser] {len(dag)} nodes to execute", flush=True)
     if history and run_id:
@@ -375,7 +521,8 @@ async def amain_run(
     run_status = "completed"
     try:
         results = await run_dag(dag, router, max_retries=max_retries,
-                                history=history, run_id=run_id)
+                                history=history, run_id=run_id,
+                                on_event=on_event)
     except NodeExecutionError as e:
         print(f"[ERROR] {e}", file=sys.stderr, flush=True)
         run_status = "failed"
@@ -397,6 +544,20 @@ async def amain_run(
         ))
         print(f"[History]    saved to ~/.orchestrator/history.db as run {run_id} "
               f"({run_status})", flush=True)
+
+    if on_event is not None:
+        _emit_or_print(
+            on_event,
+            OrchestratorEvent.now(
+                "run.completed" if run_status == "completed" else "run.failed",
+                effective_run_id,
+                {
+                    "status": run_status,
+                    "duration_sec": time.time() - t_start,
+                    "node_count": len(dag),
+                },
+            ),
+        )
 
     if run_status == "failed":
         return 1
