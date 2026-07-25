@@ -16,6 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from workers.openfugu import OpenFuguWorker
+from workers.conductor import ConductorWorker
 from workers.hermes import HermesWorker
 from workers.local_vllm_qwen import LocalVllmQwenWorker
 from workers.mimo_code import MimoCodeWorker
@@ -64,9 +65,12 @@ async def main():
         print(f"     - {n.task.id} [{n.task.capability_required}] depends_on: {deps_str}")
 
     has_mao = any(n.task.capability_required == "multi_agent_orchestration" for n in dag)
+    has_wdg = any(n.task.capability_required == "workflow_dag_generation" for n in dag)
     print(f"\n[CHECK] DAG has multi_agent_orchestration node? {has_mao}")
-    if not has_mao:
-        print("[FAIL] No multi_agent_orchestration node — Phase 6 not exercised", file=sys.stderr)
+    print(f"[CHECK] DAG has workflow_dag_generation node?    {has_wdg}")
+    if not (has_mao or has_wdg):
+        print("[FAIL] No multi_agent_orchestration or workflow_dag_generation node — "
+              "Phase 6/7 not exercised", file=sys.stderr)
         return 2
 
     # ---------------------------------------------------------------
@@ -77,6 +81,7 @@ async def main():
     print("-" * 70)
 
     router = CapabilityRouter([
+        ConductorWorker(),
         OpenFuguWorker(),
         HermesWorker(),
         OpenCodeWorker(),
@@ -102,24 +107,49 @@ async def main():
     print(f"\n[OK] All {len(mao_nodes)} multi_agent_orchestration node(s) "
           f"route to OpenFuguWorker")
 
+    wdg_nodes = [n for n in dag if n.task.capability_required == "workflow_dag_generation"]
+    for n in wdg_nodes:
+        if "conductor" not in routing_results[n.task.id]:
+            print(f"[FAIL] workflow_dag_generation node '{n.task.id}' "
+                  f"routed to {routing_results[n.task.id]}, not ConductorWorker",
+                  file=sys.stderr)
+            return 3
+    print(f"[OK] All {len(wdg_nodes)} workflow_dag_generation node(s) "
+          f"route to ConductorWorker")
+
     # ---------------------------------------------------------------
-    # Part 3: executor — actually run the multi_agent_orchestration node
-    # (180s timeout: TRINITY router may take 60-90s on cold ollama load)
+    # Part 3: executor — actually run the first Phase-6/7 node
+    # (OpenFuguWorker for multi_agent_orchestration, ConductorWorker
+    # for workflow_dag_generation; 400s timeout for Conductor's 3-5
+    # step workflow)
     # ---------------------------------------------------------------
-    print("\n[3/4] Executor test: run multi_agent_orchestration node via OpenFuguWorker")
+    print("\n[3/4] Executor test: run first Phase-6/7 node via its routed worker")
     print("-" * 70)
 
-    target = mao_nodes[0]
-    worker = OpenFuguWorker()
-    # Override the node timeout for this call
+    # Pick the first phase-6/7 node (priority: workflow_dag_generation first
+    # since Conductor is the newer Phase 7 addition)
+    target = None
+    for n in dag:
+        if n.task.capability_required == "workflow_dag_generation":
+            target = n; break
+    if target is None:
+        target = mao_nodes[0] if mao_nodes else None
+    assert target is not None, "no Phase-6/7 node found"
+
+    # Pick the right worker + timeout
+    if target.task.capability_required == "workflow_dag_generation":
+        worker = ConductorWorker()
+        timeout = 400
+    else:
+        worker = OpenFuguWorker()
+        timeout = 180
+
     from dataclasses import replace as dc_replace
-    target_task = dc_replace(target.task, timeout_sec=180)
-    print(f"Executing node '{target.task.id}' via OpenFuguWorker (timeout 180s)")
+    target_task = dc_replace(target.task, timeout_sec=timeout)
+    print(f"Executing node '{target.task.id}' via {worker.name} (timeout {timeout}s)")
     print(f"Prompt: {target.task.prompt[:140]}...")
 
     result = await worker.execute(target_task)
-
-    result = await worker.execute(target.task)
     if not result.success:
         print(f"[FAIL] Execute failed: {result.error}", file=sys.stderr)
         print(f"  raw output: {result.output[:300]!r}")
@@ -142,7 +172,7 @@ async def main():
     print("\n[4/4] Full DAG execution: run Phase-6-relevant nodes end-to-end")
     print("-" * 70)
 
-    PHASE6_CAPS = {"reasoning", "multi_agent_orchestration", "general"}
+    PHASE6_CAPS = {"reasoning", "multi_agent_orchestration", "workflow_dag_generation", "general"}
     relevant_nodes = [n for n in dag if n.task.capability_required in PHASE6_CAPS]
     print(f"  (filtering to {len(relevant_nodes)}/{len(dag)} nodes: "
           f"{sorted(PHASE6_CAPS)})")
@@ -170,8 +200,9 @@ async def main():
 
         for worker in candidates:
             print(f"  → {node.task.id:<30} via {worker.name:<22} ...", flush=True)
-            # 180s per-node timeout for OpenFugu + Ollama subprocess latency
-            long_task = dc_replace(node.task, timeout_sec=180)
+            # 400s per-node timeout — Conductor (workflow_dag_generation) is
+            # the bottleneck (3-5 step workflow = 3-5 ollama calls).
+            long_task = dc_replace(node.task, timeout_sec=400)
             r = await worker.execute(long_task)
             if r.success:
                 results[node.task.id] = r
