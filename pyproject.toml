@@ -1,2 +1,29 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "orchestrator-cc"
+version = "0.1.0"
+description = "Local multi-agent orchestrator (DAG-based) with Web UI"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "websockets>=13.0",
+    "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.24",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["workers*", "routing*", "entrypoints*", "parsing*", "history*"]
+exclude = ["tests*", "coze-studio-fork*", "docs*", "outputs*", ".omc*"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
