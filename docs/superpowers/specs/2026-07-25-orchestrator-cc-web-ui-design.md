@@ -403,6 +403,18 @@ Total: ~5-6 working days. Each milestone is independently shippable.
 ## 10. Open Questions (to resolve during M1)
 
 - Actual OpenClaw CLI invocation pattern (resolved by M1 smoke test).
+  - OpenClaw CLI signature: `openclaw infer model run --model <provider/model> --prompt <text> [--thinking <level>] [--json] [--local|--gateway]`
+  - Example invocation (single-shot, local provider keys): `openclaw infer model run --model anthropic/claude-opus-4 --prompt "Summarize the README"`
+  - Example invocation (JSON output for parsing): `openclaw infer model run --model anthropic/claude-opus-4 --prompt "Summarize" --json --local`
+  - Binary path on this host: `/home/morgan/.npm-global/bin/openclaw` (OpenClaw 2026.7.1-2, commit 0790d9f).
+  - Other candidate subcommands examined and rejected for the single-prompt worker use case:
+    - `openclaw agent --message <text> --local` — runs an agent **turn** via the Gateway (heavier; needs session routing, supports delivery channels like telegram/slack; not a clean one-shot).
+    - `openclaw chat` / `openclaw tui` / `openclaw terminal` — interactive TUIs, not scriptable.
+  - Notes for the OpenClawWorker adapter (M1 task 1.2):
+    - `--local` requires model-provider API keys in shell env (no Gateway relay).
+    - `--gateway` requires a running Gateway (`openclaw gateway run`).
+    - `--thinking` levels: `off|minimal|low|medium|high|xhigh|adaptive|max` where supported.
+    - `--json` is the preferred output flag for parsing the response.
 - DAG parser for `ReviewNode`/`BestOfNode`/`ConsensusNode` — M4 only adds the runtime support; the LLM-based `TaskParser` is **not** extended in M4. Triggers must come from programmatic DAG construction (e.g. via REPL `run <custom-dag-py>` or a future `run --dag-file foo.json` flag). Extending the parser to emit these node types is a future project (M5+).
 - Web UI styling direction — pick from: (a) plain CSS, (b) shadcn-like, (c) editorial. (M1 default: plain, minimal.)
 
