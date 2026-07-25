@@ -102,3 +102,21 @@ async def delete_run(run_id: str):
     history = HistoryStore()
     if not history.delete_run(run_id):
         raise HTTPException(status_code=404, detail=f"run {run_id} not found")
+
+
+@router.get("/{run_id}/report")
+async def get_run_report(run_id: str):
+    """Serve the report.md for this run (matched by prompt)."""
+    history = HistoryStore()
+    run = history.get_run(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail=f"run {run_id} not found")
+    outputs_dir = Path("outputs")
+    if not outputs_dir.exists():
+        raise HTTPException(status_code=404, detail="no outputs directory")
+    candidates = sorted(outputs_dir.glob("*/report.md"), reverse=True)
+    for report in candidates:
+        prompt_file = report.parent / "prompt.txt"
+        if prompt_file.exists() and prompt_file.read_text().strip() == run.prompt.strip():
+            return report.read_text()
+    raise HTTPException(status_code=404, detail="report.md not found for this run")
