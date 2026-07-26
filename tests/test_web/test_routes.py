@@ -207,3 +207,126 @@ def test_timeout_for_uses_latency_tier():
     assert _timeout_for(SlowWorker()) == 300
     assert _timeout_for(NoProfile()) == 180  # default
     assert _timeout_for(UnknownTier()) == 180  # unknown tier → default
+
+
+def test_openfugu_router_used_when_available(client, monkeypatch):
+    """When OpenFugu route() succeeds, its choice wins over profile scoring.
+
+    We monkeypatch OpenFuguWorker.route() to always pick 'hermes'. Then we
+    capture the agent.thinking events emitted during the discussion thread
+    and assert that round 0 was attributed to OpenFugu — not the profile
+    fallback.
+    """
+    import threading
+    from workers.base import WorkerResult
+    from workers.openfugu import OpenFuguWorker
+
+    # Capture agent.thinking events by replacing the publish helper used
+    # inside the discussion driver. We patch the module-level lazy proxy.
+    from web.routes import channels as channels_module
+
+    captured: list[dict] = []
+    real_publish = channels_module._publish
+
+    def capturing_publish(channel: str, event: dict) -> None:
+        captured.append({"channel": channel, **event})
+        # Don't actually broadcast — avoids touching ws.py.
+
+    monkeypatch.setattr(channels_module, "_publish", capturing_publish)
+
+    async def fake_route(self, prompt, candidates, timeout_sec=30):
+        return WorkerResult(
+            success=True,
+            output="hermes",
+            metadata={"router": "openfugu"},
+        )
+
+    monkeypatch.setattr(OpenFuguWorker, "route", fake_route)
+
+    # Post a message that would normally route to a different worker by
+    # profile score — "write a hello world script" → code_generate →
+    # typically prefers OpenCode / MimoCode over Hermes.
+    r = client.post(
+        "/api/channels/general/messages",
+        json={"content": "write a hello world script"},
+    )
+    assert r.status_code == 201
+
+    # Wait for the background discussion thread to publish its events.
+    # The driver runs in a daemon thread; spin briefly until we see the
+    # first agent.thinking event (or 2s timeout).
+    deadline = 2.0
+    step = 0.02
+    waited = 0.0
+    while waited < deadline:
+        if any(c.get("type") == "agent.thinking" for c in captured):
+            break
+        threading.Event().wait(step)
+        waited += step
+
+    thinking_events = [c for c in captured if c.get("type") == "agent.thinking"]
+    assert thinking_events, (
+        "expected at least one agent.thinking event after OpenFugu route"
+    )
+
+    # Round 0 must carry router='openfugu' (proves OpenFugu path was taken),
+    # not router='profile_fallback'.
+    round0 = next(
+        (e for e in thinking_events if e.get("data", {}).get("round") == 0),
+        None,
+    )
+    assert round0 is not None
+    assert round0["data"]["router"] == "openfugu"
+
+
+def test_profile_fallback_when_openfugu_fails(client, monkeypatch):
+    """When OpenFugu route() fails, the driver falls back to profile scoring.
+
+    We force OpenFuguWorker.route() to return success=False. The discussion
+    driver should still run (no crash), but the round-0 thinking event
+    should carry router='profile_fallback'.
+    """
+    import threading
+    from workers.base import WorkerResult
+    from workers.openfugu import OpenFuguWorker
+
+    from web.routes import channels as channels_module
+
+    captured: list[dict] = []
+    monkeypatch.setattr(
+        channels_module, "_publish",
+        lambda ch, ev: captured.append({"channel": ch, **ev}),
+    )
+
+    async def fake_route(self, prompt, candidates, timeout_sec=30):
+        return WorkerResult(
+            success=False,
+            output="",
+            error="simulated openfugu outage",
+        )
+
+    monkeypatch.setattr(OpenFuguWorker, "route", fake_route)
+
+    r = client.post(
+        "/api/channels/general/messages",
+        json={"content": "compare redis vs memcached"},
+    )
+    assert r.status_code == 201
+
+    deadline = 2.0
+    step = 0.02
+    waited = 0.0
+    while waited < deadline:
+        if any(c.get("type") == "agent.thinking" for c in captured):
+            break
+        threading.Event().wait(step)
+        waited += step
+
+    thinking_events = [c for c in captured if c.get("type") == "agent.thinking"]
+    assert thinking_events
+    round0 = next(
+        (e for e in thinking_events if e.get("data", {}).get("round") == 0),
+        None,
+    )
+    assert round0 is not None
+    assert round0["data"]["router"] == "profile_fallback"

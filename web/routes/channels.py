@@ -176,6 +176,37 @@ async def _run_discussion_async(user_msg_id: str, prompt: str) -> None:
             healthy.append(w)
     candidates = healthy if healthy else candidates_all
 
+    # ------------------------------------------------------------------ #
+    # OpenFugu LLM-based router (primary) → profile scoring (fallback).
+    # We try OpenFugu first; if it's down / misroutes / times out, we
+    # degrade gracefully to the existing profile-score selection. The
+    # `router` field in agent.thinking events signals which path was taken.
+    # ------------------------------------------------------------------ #
+    chosen_by_router: str | None = None
+    try:
+        from workers.openfugu import OpenFuguWorker
+
+        openfugu = OpenFuguWorker()
+        # Only attempt OpenFugu routing when the server is configured AND
+        # we have a non-empty candidate pool.
+        if (
+            getattr(openfugu, "base_url", None)
+            and candidates
+        ):
+            route_result = await openfugu.route(
+                prompt=prompt,
+                candidates=[w.name for w in candidates],
+                timeout_sec=15,
+            )
+            if route_result.success:
+                pick_name = route_result.output.strip()
+                if any(w.name == pick_name for w in candidates):
+                    chosen_by_router = pick_name
+    except Exception:
+        # Any failure (server down, HTTPError, parse miss, import error)
+        # → silently fall back to profile-based selection below.
+        chosen_by_router = None
+
     max_rounds = 3
     rounds_completed = 0
     discussed: set[str] = set()
@@ -195,13 +226,32 @@ async def _run_discussion_async(user_msg_id: str, prompt: str) -> None:
 
     for round_num in range(max_rounds + 1):
         # Pick the highest-scoring undiscussed candidate.
-        current_worker = next(
-            (w for w in candidates if w.name not in discussed),
-            None,
-        )
+        # On round 0, prefer the OpenFugu TRINITY choice if it picked a
+        # healthy candidate that is still in the candidate pool.
+        current_worker = None
+        if round_num == 0 and chosen_by_router is not None:
+            current_worker = next(
+                (
+                    w for w in candidates
+                    if w.name == chosen_by_router
+                    and w.name not in discussed
+                ),
+                None,
+            )
+        if current_worker is None:
+            current_worker = next(
+                (w for w in candidates if w.name not in discussed),
+                None,
+            )
         if current_worker is None:
             break
         discussed.add(current_worker.name)
+
+        # Record which router picked this worker so the UI / log shows
+        # whether OpenFugu or profile-scoring made the call.
+        router_source = "openfugu" if (
+            round_num == 0 and chosen_by_router == current_worker.name
+        ) else "profile_fallback"
 
         _publish("general", {
             "type": "agent.thinking",
@@ -210,6 +260,7 @@ async def _run_discussion_async(user_msg_id: str, prompt: str) -> None:
                 "agent": _display_name(current_worker.name),
                 "round": round_num,
                 "capability": capability,
+                "router": router_source,
             },
         })
 

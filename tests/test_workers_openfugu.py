@@ -215,3 +215,203 @@ async def test_health_check_failure(monkeypatch):
     status = await w.health_check()
     assert status.healthy is False
     assert "down" in status.detail
+
+
+# --------------------------------------------------------------------- #
+# route() — LLM-based agent router
+# --------------------------------------------------------------------- #
+
+
+async def test_route_picks_valid_candidate(monkeypatch):
+    """route() should return success=True with a candidate-matching name."""
+    w = OpenFuguWorker()
+
+    fake_response = MagicMock()
+    fake_response.json.return_value = {
+        "model": "fugu",
+        "choices": [{"message": {"content": "hermes"}}],
+    }
+    fake_response.raise_for_status = MagicMock()
+
+    fake_client = AsyncMock()
+    fake_client.__aenter__ = AsyncMock(return_value=fake_client)
+    fake_client.__aexit__ = AsyncMock(return_value=None)
+    fake_client.post = AsyncMock(return_value=fake_response)
+
+    monkeypatch.setattr("httpx.AsyncClient", lambda **kwargs: fake_client)
+
+    result = await w.route(
+        prompt="compare redis vs memcached",
+        candidates=["claude_code", "hermes", "opencode"],
+    )
+    assert result.success is True
+    assert result.output == "hermes"
+    assert result.metadata["router"] == "openfugu"
+
+
+async def test_route_handles_whitespace_and_punctuation(monkeypatch):
+    """route() should strip whitespace, backticks, and trailing punctuation."""
+    w = OpenFuguWorker()
+
+    fake_response = MagicMock()
+    fake_response.json.return_value = {
+        "model": "fugu",
+        "choices": [{"message": {"content": "  `hermes`.\n"}}],
+    }
+    fake_response.raise_for_status = MagicMock()
+
+    fake_client = AsyncMock()
+    fake_client.__aenter__ = AsyncMock(return_value=fake_client)
+    fake_client.__aexit__ = AsyncMock(return_value=None)
+    fake_client.post = AsyncMock(return_value=fake_response)
+
+    monkeypatch.setattr("httpx.AsyncClient", lambda **kwargs: fake_client)
+
+    result = await w.route(
+        prompt="any prompt",
+        candidates=["claude_code", "hermes"],
+    )
+    assert result.success is True
+    assert result.output == "hermes"
+
+
+async def test_route_case_insensitive(monkeypatch):
+    """route() should match candidate names case-insensitively."""
+    w = OpenFuguWorker()
+
+    fake_response = MagicMock()
+    fake_response.json.return_value = {
+        "model": "fugu",
+        "choices": [{"message": {"content": "Hermes"}}],
+    }
+    fake_response.raise_for_status = MagicMock()
+
+    fake_client = AsyncMock()
+    fake_client.__aenter__ = AsyncMock(return_value=fake_client)
+    fake_client.__aexit__ = AsyncMock(return_value=None)
+    fake_client.post = AsyncMock(return_value=fake_response)
+
+    monkeypatch.setattr("httpx.AsyncClient", lambda **kwargs: fake_client)
+
+    result = await w.route(
+        prompt="x",
+        candidates=["claude_code", "hermes"],
+    )
+    assert result.success is True
+    assert result.output == "hermes"
+
+
+async def test_route_unknown_agent_returns_failure(monkeypatch):
+    """If OpenFugu returns an unknown name, route() should fail (caller falls back)."""
+    w = OpenFuguWorker()
+
+    fake_response = MagicMock()
+    fake_response.json.return_value = {
+        "model": "fugu",
+        "choices": [{"message": {"content": "mystery_model"}}],
+    }
+    fake_response.raise_for_status = MagicMock()
+
+    fake_client = AsyncMock()
+    fake_client.__aenter__ = AsyncMock(return_value=fake_client)
+    fake_client.__aexit__ = AsyncMock(return_value=None)
+    fake_client.post = AsyncMock(return_value=fake_response)
+
+    monkeypatch.setattr("httpx.AsyncClient", lambda **kwargs: fake_client)
+
+    result = await w.route(
+        prompt="x",
+        candidates=["claude_code", "hermes"],
+    )
+    assert result.success is False
+    assert "unknown agent" in (result.error or "")
+    assert "mystery_model" in (result.error or "")
+
+
+async def test_route_empty_candidates_returns_failure():
+    """route() should refuse with no candidates to pick from."""
+    w = OpenFuguWorker()
+    result = await w.route(prompt="x", candidates=[])
+    assert result.success is False
+    assert "no candidates" in (result.error or "")
+
+
+async def test_route_http_error_returns_failure(monkeypatch):
+    """HTTP errors should yield success=False with a clear error."""
+    import httpx
+
+    w = OpenFuguWorker()
+
+    fake_client = AsyncMock()
+    fake_client.__aenter__ = AsyncMock(return_value=fake_client)
+    fake_client.__aexit__ = AsyncMock(return_value=None)
+    fake_client.post = AsyncMock(side_effect=httpx.HTTPError("connection refused"))
+
+    monkeypatch.setattr("httpx.AsyncClient", lambda **kwargs: fake_client)
+
+    result = await w.route(prompt="x", candidates=["claude_code", "hermes"])
+    assert result.success is False
+    assert "connection refused" in (result.error or "")
+
+
+async def test_route_malformed_response_returns_failure(monkeypatch):
+    """Empty/missing choices should yield success=False (caller falls back)."""
+    w = OpenFuguWorker()
+
+    fake_response = MagicMock()
+    fake_response.json.return_value = {"choices": []}
+    fake_response.raise_for_status = MagicMock()
+
+    fake_client = AsyncMock()
+    fake_client.__aenter__ = AsyncMock(return_value=fake_client)
+    fake_client.__aexit__ = AsyncMock(return_value=None)
+    fake_client.post = AsyncMock(return_value=fake_response)
+
+    monkeypatch.setattr("httpx.AsyncClient", lambda **kwargs: fake_client)
+
+    result = await w.route(prompt="x", candidates=["claude_code", "hermes"])
+    assert result.success is False
+    assert "malformed" in (result.error or "")
+
+
+async def test_route_sends_low_temperature_for_determinism(monkeypatch):
+    """route() should request temperature=0 and short max_tokens for stable picks."""
+    w = OpenFuguWorker()
+
+    captured: dict = {}
+
+    class FakeResponse:
+        def __init__(self):
+            self._data = {"choices": [{"message": {"content": "hermes"}}]}
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._data
+
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, json):
+            captured["url"] = url
+            captured["json"] = json
+            return FakeResponse()
+
+    monkeypatch.setattr("httpx.AsyncClient", lambda **kwargs: FakeClient())
+
+    result = await w.route(
+        prompt="compare redis vs memcached",
+        candidates=["claude_code", "hermes"],
+    )
+    assert result.success is True
+    body = captured["json"]
+    assert body["temperature"] == 0.0
+    assert body["max_tokens"] <= 100  # short, deterministic
+    assert "messages" in body
+    assert "hermes" in str(body["messages"])  # candidates in routing prompt
+    assert "compare redis vs memcached" in str(body["messages"])

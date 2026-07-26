@@ -84,6 +84,109 @@ class OpenFuguWorker:
                       "usage": data.get("usage", {})},
         )
 
+    async def route(
+        self,
+        prompt: str,
+        candidates: list[str],
+        timeout_sec: int = 30,
+    ) -> WorkerResult:
+        """Ask OpenFugu TRINITY to pick the best agent for the prompt.
+
+        Uses OpenFugu's multi-agent router as an LLM-based smart router:
+        given the user prompt and a list of candidate agent names, it returns
+        ONE chosen agent name. Falls back to a parse-side validation against
+        the candidate list; if the model's answer isn't a known candidate, the
+        call reports failure so the caller can fall back to profile scoring.
+
+        Args:
+            prompt: The user prompt to route.
+            candidates: Worker names to choose from (e.g. ['claude_code',
+                'hermes', 'opencode']).
+            timeout_sec: HTTP timeout for the OpenFugu request.
+
+        Returns:
+            WorkerResult with success=True and output == chosen agent name.
+            On HTTP/parse failure, success=False with a descriptive error.
+        """
+        if not candidates:
+            return WorkerResult(
+                success=False,
+                output="",
+                error="no candidates provided to route()",
+            )
+
+        routing_prompt = (
+            f"User request:\n\n{prompt}\n\n"
+            f"Available agents (pick EXACTLY ONE): "
+            f"{', '.join(candidates)}\n\n"
+            f"Reply with ONLY the agent name, no explanation or punctuation. "
+            f"For example: {candidates[0]}"
+        )
+
+        try:
+            async with httpx.AsyncClient(timeout=timeout_sec) as client:
+                resp = await client.post(
+                    f"{self.base_url}/chat/completions",
+                    json={
+                        "model": self.model,
+                        "messages": [{"role": "user", "content": routing_prompt}],
+                        "temperature": 0.0,
+                        "max_tokens": 50,
+                    },
+                )
+                resp.raise_for_status()
+                data = resp.json()
+        except httpx.HTTPError as e:
+            return WorkerResult(
+                success=False, output="",
+                error=f"openfugu route HTTP error: {e}",
+            )
+        except Exception as e:
+            return WorkerResult(
+                success=False, output="",
+                error=f"openfugu route failed: {e}",
+            )
+
+        try:
+            content = data["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError) as e:
+            return WorkerResult(
+                success=False,
+                output="",
+                error=f"openfugu route malformed response: {e}",
+            )
+
+        # Take the first whitespace-separated token — handles "Hermes\n" or
+        # "`Hermes`" or "Answer: Hermes" robustly. Strip outer backticks,
+        # surrounding whitespace, and trailing punctuation the model may add.
+        chosen_raw = content.strip().strip("`").strip()
+        first_token = chosen_raw.split()[0] if chosen_raw else ""
+        # Strip a stray trailing backtick or quote that survived the outer
+        # strip (e.g. "hermes`") and standard sentence punctuation.
+        first_token = first_token.rstrip("`'\",.;:!?")
+        # Case-insensitive match against candidates.
+        chosen = next(
+            (c for c in candidates if c.lower() == first_token.lower()),
+            None,
+        )
+        if chosen is None:
+            return WorkerResult(
+                success=False,
+                output=content,
+                error=f"openfugu route returned unknown agent: {first_token!r}",
+            )
+
+        return WorkerResult(
+            success=True,
+            output=chosen,
+            metadata={
+                "router": "openfugu",
+                "raw_response": content,
+                "model": data.get("model", self.model),
+                "candidates": list(candidates),
+            },
+        )
+
     async def health_check(self) -> HealthStatus:
         # OpenFugu's serve.py only responds 200 to GET / and /health (do_GET
         # dispatch). Since OpenFuguWorker.base_url defaults to include "/v1"
