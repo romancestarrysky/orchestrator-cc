@@ -37,6 +37,7 @@ from workers.hermes import HermesWorker
 from workers.local_python import LocalPythonWorker
 from workers.local_vllm_qwen import LocalVllmQwenWorker
 from workers.mimo_code import MimoCodeWorker
+from workers.openclaw import OpenClawWorker
 from workers.opencode import OpenCodeWorker
 from workers.openfugu import OpenFuguWorker
 
@@ -103,19 +104,22 @@ CSV_REPORT_DAG: list[DAGNode] = [
 
 
 def build_router() -> CapabilityRouter:
-    # Worker priority:
+    # Worker priority (Phase 8 — OpenClawWorker now first-class):
     #  1. ClaudeCodeWorker (gold standard for reasoning/code_generate)
-    #  2. ConductorWorker (Phase 7+: workflow DAG generation)
-    #  3. OpenFuguWorker (Phase 6: TRINITY mini multi-agent orchestrator)
-    #  4. HermesWorker, OpenCodeWorker, MimoCodeWorker (other CLI fallbacks)
-    #  5. LocalPythonWorker (code_execute sandbox)
-    #  6. LocalVllmQwenWorker (last-resort local reasoning LLM)
+    #  2. OpenClawWorker (NEW: long_context 0.95, reasoning 0.85 — strong
+    #     secondary for cross-domain reasoning + document summarization)
+    #  3. ConductorWorker (workflow_dag_generation — sole match for that cap)
+    #  4. OpenFuguWorker (TRINITY multi-agent orchestrator)
+    #  5. HermesWorker, OpenCodeWorker, MimoCodeWorker (other CLI fallbacks)
+    #  6. LocalPythonWorker (code_execute sandbox)
+    #  7. LocalVllmQwenWorker (last-resort local reasoning LLM)
     #
     # Conductor has workflow_dag_generation that no other worker serves, so
     # it is the SOLE match for that capability (CapabilityRouter.route_all
     # returns all matches; only Conductor will appear).
     return CapabilityRouter([
         ClaudeCodeWorker(),
+        OpenClawWorker(),
         ConductorWorker(),
         OpenFuguWorker(),
         HermesWorker(),
