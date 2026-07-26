@@ -5,7 +5,7 @@ the subprocess boundary is invisible to the rest of the system.
 """
 import asyncio
 
-from .base import HealthStatus, SubTask, Worker, WorkerResult
+from .base import HealthStatus, SubTask, Worker, WorkerResult, WorkerProfile
 
 
 class ClaudeCodeWorker:
@@ -13,6 +13,13 @@ class ClaudeCodeWorker:
 
     name = "claude_code"
     capabilities = {"code_generate", "reasoning", "long_context"}
+    profile = WorkerProfile(
+        strengths={"code_generate": 0.95, "reasoning": 0.95, "long_context": 0.95},
+        cost_tier="expensive",
+        latency_tier="medium",
+        best_for=["complex reasoning", "long-context code review"],
+        model="claude-opus-4.5",
+    )
 
     async def execute(self, task: SubTask) -> WorkerResult:
         try:

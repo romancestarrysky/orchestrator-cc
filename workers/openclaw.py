@@ -8,7 +8,7 @@ import os
 import shutil
 from pathlib import Path
 
-from .base import HealthStatus, SubTask, Worker, WorkerResult
+from .base import HealthStatus, SubTask, Worker, WorkerResult, WorkerProfile
 
 DEFAULT_OPENCLAW_MODEL = "anthropic/claude-opus-4"
 
@@ -23,6 +23,13 @@ class OpenClawWorker:
 
     name = "openclaw"
     capabilities = {"code_generate", "reasoning", "long_context"}
+    profile = WorkerProfile(
+        strengths={"code_generate": 0.75, "reasoning": 0.85, "long_context": 0.90},
+        cost_tier="cheap",
+        latency_tier="medium",
+        best_for=["long-context analysis", "cross-domain reasoning"],
+        model="agnes-various",
+    )
 
     def __init__(self, openclaw_cli: str | None = None, model: str | None = None):
         self.openclaw_cli = openclaw_cli or _auto_detect_openclaw()

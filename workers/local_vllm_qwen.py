@@ -10,7 +10,7 @@ import os
 
 import httpx
 
-from .base import HealthStatus, SubTask, Worker, WorkerResult
+from .base import HealthStatus, SubTask, Worker, WorkerResult, WorkerProfile
 
 DEFAULT_BASE_URL = "http://localhost:8000/v1"
 DEFAULT_MODEL = "Qwen/Qwen3.6-35B-A3B"
@@ -21,6 +21,13 @@ class LocalVllmQwenWorker:
 
     name = "local_vllm_qwen"
     capabilities = {"reasoning", "code_generate", "general"}
+    profile = WorkerProfile(
+        strengths={"reasoning": 0.65, "code_generate": 0.60, "general": 0.60},
+        cost_tier="free",
+        latency_tier="medium",
+        best_for=["fallback reasoning"],
+        model="qwen2.5-7b",
+    )
 
     def __init__(
         self,

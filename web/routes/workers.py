@@ -21,6 +21,13 @@ async def list_workers():
         {
             "name": w.name,
             "capabilities": sorted(w.capabilities),
+            "profile": {
+                "strengths": w.profile.strengths,
+                "cost_tier": w.profile.cost_tier,
+                "latency_tier": w.profile.latency_tier,
+                "best_for": w.profile.best_for,
+                "model": w.profile.model,
+            },
             "healthy": (
                 health_list[i].healthy
                 if not isinstance(health_list[i], Exception) else False

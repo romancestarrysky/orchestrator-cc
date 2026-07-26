@@ -8,7 +8,7 @@ CLI: python /home/morgan/hermes-agent/cli.py --query "<prompt>"
 import asyncio
 from pathlib import Path
 
-from .base import HealthStatus, SubTask, Worker, WorkerResult
+from .base import HealthStatus, SubTask, Worker, WorkerResult, WorkerProfile
 
 DEFAULT_HERMES_CLI = "/home/morgan/hermes-agent/cli.py"
 
@@ -18,6 +18,13 @@ class HermesWorker:
 
     name = "hermes"
     capabilities = {"code_generate", "reasoning", "long_context"}
+    profile = WorkerProfile(
+        strengths={"code_generate": 0.70, "reasoning": 0.75, "long_context": 0.80},
+        cost_tier="medium",
+        latency_tier="medium",
+        best_for=["balanced tasks", "conversational analysis"],
+        model="gpt-4.1",
+    )
 
     def __init__(self, hermes_cli: str | Path = DEFAULT_HERMES_CLI):
         self.hermes_cli = str(hermes_cli)

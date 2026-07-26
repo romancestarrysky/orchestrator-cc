@@ -7,7 +7,7 @@ Mimo (Xiaomi's coding agent) — uses ACP (Agent Client Protocol) like OpenCode.
 """
 import asyncio
 
-from .base import HealthStatus, SubTask, Worker, WorkerResult
+from .base import HealthStatus, SubTask, Worker, WorkerResult, WorkerProfile
 
 
 class MimoCodeWorker:
@@ -15,6 +15,13 @@ class MimoCodeWorker:
 
     name = "mimo_code"
     capabilities = {"code_generate", "reasoning"}
+    profile = WorkerProfile(
+        strengths={"code_generate": 0.90, "reasoning": 0.78, "long_context": 0.55},
+        cost_tier="cheap",
+        latency_tier="fast",
+        best_for=["mathematical code", "algorithmic problems"],
+        model="mimo-7b",
+    )
 
     async def execute(self, task: SubTask) -> WorkerResult:
         try:

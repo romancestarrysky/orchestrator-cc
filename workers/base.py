@@ -37,6 +37,21 @@ class HealthStatus:
     detail: str = ""
 
 
+@dataclass(frozen=True)
+class WorkerProfile:
+    """Metadata for a worker: how good at what, cost, latency, model.
+
+    Used by profile-aware routers to pick the best agent for a given
+    capability (vs first-match priority lists). Scores are 0..1.
+    """
+
+    strengths: dict[str, float]   # capability -> 0..1 score
+    cost_tier: str                # 'free' | 'cheap' | 'medium' | 'expensive' | 'api'
+    latency_tier: str             # 'fast' | 'medium' | 'slow'
+    best_for: list[str]           # free-text descriptions
+    model: str                    # backing LLM identifier
+
+
 @runtime_checkable
 class Worker(Protocol):
     """Protocol every Worker Adapter must satisfy.
@@ -47,6 +62,7 @@ class Worker(Protocol):
 
     name: str
     capabilities: set[str]
+    profile: WorkerProfile
 
     async def execute(self, task: SubTask) -> WorkerResult: ...
 

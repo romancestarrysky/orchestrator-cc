@@ -17,7 +17,7 @@ import os
 
 import httpx
 
-from .base import HealthStatus, SubTask, Worker, WorkerResult
+from .base import HealthStatus, SubTask, Worker, WorkerResult, WorkerProfile
 
 DEFAULT_BASE_URL = "http://localhost:8088/v1"
 DEFAULT_MODEL = "fugu"
@@ -32,6 +32,13 @@ class OpenFuguWorker:
     # for plain reasoning/general use cases (the worker pool behind OpenFugu
     # decides what to do).
     capabilities = {"multi_agent_orchestration", "reasoning", "general"}
+    profile = WorkerProfile(
+        strengths={"multi_agent_orchestration": 0.85, "reasoning": 0.55, "general": 0.60},
+        cost_tier="free",
+        latency_tier="medium",
+        best_for=["multi-agent decomposition"],
+        model="trinity-router-0.6b",
+    )
 
     def __init__(
         self,

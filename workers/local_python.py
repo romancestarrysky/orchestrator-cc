@@ -19,7 +19,7 @@ import asyncio
 import re
 from pathlib import Path
 
-from .base import HealthStatus, SubTask, Worker, WorkerResult
+from .base import HealthStatus, SubTask, Worker, WorkerResult, WorkerProfile
 
 SCRIPT_PATTERN = re.compile(r"<script>\s*(.*?)\s*</script>", re.DOTALL)
 MAX_SCRIPT_SIZE = 100_000  # 100KB
@@ -123,6 +123,13 @@ class LocalPythonWorker:
 
     name = "local_python"
     capabilities = {"code_execute"}
+    profile = WorkerProfile(
+        strengths={"code_execute": 0.90},
+        cost_tier="free",
+        latency_tier="fast",
+        best_for=["sandboxed script execution"],
+        model="sandbox",
+    )
 
     def __init__(
         self,

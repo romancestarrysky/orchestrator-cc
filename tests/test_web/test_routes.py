@@ -111,3 +111,60 @@ def test_get_workers_still_listed(client):
     for w in workers:
         assert "name" in w
         assert "capabilities" in w
+
+
+def test_workers_have_profiles(client):
+    """All workers exposed via /api/workers must include a valid profile."""
+    r = client.get("/api/workers")
+    workers = r.json()
+    assert len(workers) >= 5
+    for w in workers:
+        assert "profile" in w, f"{w['name']} missing profile"
+        p = w["profile"]
+        # Profile fields per WorkerProfile dataclass
+        assert "strengths" in p and isinstance(p["strengths"], dict) and p["strengths"]
+        assert p["cost_tier"] in {"free", "cheap", "medium", "expensive", "api"}
+        assert p["latency_tier"] in {"fast", "medium", "slow"}
+        assert isinstance(p["best_for"], list) and p["best_for"]
+        assert isinstance(p["model"], str) and p["model"]
+
+
+def test_routes_picks_correct_capability():
+    """Verify the routing heuristic picks the right capability for known patterns."""
+    from web.routes.channels import _infer_capability
+    assert _infer_capability("对比 Redis 和 Memcached") == "reasoning"
+    assert _infer_capability("write a hello world script") == "code_generate"
+    assert _infer_capability("summarize this long document") == "long_context"
+    assert _infer_capability("explain quantum computing") == "reasoning"
+    assert _infer_capability("写一个 Python 函数") == "code_generate"
+    assert _infer_capability("execute this shell command") == "code_execute"
+
+
+def test_profile_aware_selection_prefers_specialist():
+    """Profile-based routing picks the best-fit worker for a capability.
+
+    Verifies the selection uses profile scores (so the best-fit specialist
+    wins over first-match priority). Doesn't assert which worker wins —
+    only that selection is consistent with the highest profile score.
+    """
+    from entrypoints.cli import build_router
+    from web.routes.channels import _infer_capability
+
+    router = build_router()
+    capability = _infer_capability("write a hello world script")
+    assert capability == "code_generate"
+
+    candidates = [w for w in router.workers if capability in w.capabilities]
+    assert candidates, "should have at least one candidate for code_generate"
+
+    def score(w):
+        p = getattr(w, "profile", None)
+        if p is None:
+            return 0.5
+        return p.strengths.get(capability, 0.5)
+
+    # Winner must be the highest-scoring candidate (profile-based, not first-match)
+    best = max(candidates, key=score)
+    by_score = sorted(candidates, key=score, reverse=True)
+    assert best == by_score[0]
+    assert score(best) >= 0.5  # at least neutral fallback

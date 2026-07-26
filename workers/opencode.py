@@ -5,7 +5,7 @@ Uses `opencode run <message>` for non-interactive execution.
 """
 import asyncio
 
-from .base import HealthStatus, SubTask, Worker, WorkerResult
+from .base import HealthStatus, SubTask, Worker, WorkerResult, WorkerProfile
 
 
 class OpenCodeWorker:
@@ -13,6 +13,13 @@ class OpenCodeWorker:
 
     name = "opencode"
     capabilities = {"code_generate", "reasoning"}
+    profile = WorkerProfile(
+        strengths={"code_generate": 0.85, "reasoning": 0.70, "long_context": 0.55},
+        cost_tier="free",
+        latency_tier="fast",
+        best_for=["quick code generation", "fast iteration"],
+        model="qwen2.5-coder-7b",
+    )
 
     async def execute(self, task: SubTask) -> WorkerResult:
         try:

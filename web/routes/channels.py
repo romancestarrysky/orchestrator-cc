@@ -111,7 +111,8 @@ async def _run_discussion_async(user_msg_id: str, prompt: str) -> None:
     """The multi-agent discussion driver.
 
     1. Infer a capability from the prompt.
-    2. Pick the first matching worker (by CapabilityRouter priority).
+    2. Pick the BEST worker for that capability via profile.strengths
+       (vs first-match priority in CapabilityRouter).
     3. Run the worker, post the response.
     4. If the response contains @mentions, chain to the first mentioned
        worker; stop when no more @mentions or max_rounds reached.
@@ -122,20 +123,41 @@ async def _run_discussion_async(user_msg_id: str, prompt: str) -> None:
     capability_router = build_router()
 
     capability = _infer_capability(prompt)
-    # First-match capability filter (CapabilityRouter.route_all).
+
+    # Profile-based selection: pick worker with highest profile.strengths
+    # score for this capability. Fall back to all workers if no exact match.
     matching = [
         w for w in capability_router.workers if capability in w.capabilities
     ]
     if not matching:
-        # Fall back to first worker (defensive — shouldn't happen since
-        # every worker has at least one of the four inferred capabilities).
-        current_worker = capability_router.workers[0]
+        candidates = capability_router.workers
     else:
-        current_worker = matching[0]
+        candidates = matching
+
+    def _score(w) -> float:
+        p = getattr(w, "profile", None)
+        if p is None:
+            return 0.5
+        return p.strengths.get(capability, 0.5)
+
+    current_worker = max(candidates, key=_score)
 
     max_rounds = 3
     rounds_completed = 0
     discussed: set[str] = set()
+
+    # Initial system note — prepended to context on round 0 to nudge agents
+    # to @mention when another agent's expertise would help.
+    system_note = (
+        "You are part of a multi-agent discussion. Other agents available:\n"
+        "- ClaudeCode (claude-opus-4.5) — strong at complex reasoning and code review\n"
+        "- Hermes (gpt-4.1) — balanced general-purpose\n"
+        "- OpenCode (qwen2.5-coder-7b) — fast code generation\n"
+        "- MimoCode (mimo-7b) — math/algorithm specialist\n"
+        "- OpenClaw (agnes) — long-context analysis\n"
+        "\nIf another agent's expertise would help, @mention them in your reply "
+        "(e.g. 'I think @Hermes should verify this'). Keep replies focused."
+    )
 
     for round_num in range(max_rounds + 1):
         if current_worker.name in discussed:
@@ -157,6 +179,8 @@ async def _run_discussion_async(user_msg_id: str, prompt: str) -> None:
         context_lines = [
             f"[{m.author}] {m.content}" for m in recent
         ]
+        if round_num == 0:
+            context_lines.insert(0, system_note)
         context = "\n".join(context_lines)
 
         task = SubTask(
@@ -224,15 +248,22 @@ async def _run_discussion_async(user_msg_id: str, prompt: str) -> None:
 
 # Word boundary tokens for keyword matching — prevents "code" matching
 # inside "execute" etc.
+_LONG_CONTEXT_TOKENS = re.compile(
+    r"\b(long|全文|整个文档|full\s+document|summarize|总结|summary|long_context)\b"
+)
 _CODE_TOKENS = re.compile(
     r"\b(code|implement|function|class|python|javascript|typescript|"
-    r"develop|build|script)\b"
+    r"develop|build|script|写|实现|脚本)\b"
+)
+_MATH_TOKENS = re.compile(
+    r"\b(算法|algorithm|数学|math|complexity|复杂度)\b"
 )
 _EXEC_TOKENS = re.compile(
-    r"\b(run|execute|shell|command|exec)\b"
+    r"\b(run|execute|shell|command|exec|执行|运行)\b"
 )
 _REASON_TOKENS = re.compile(
-    r"\b(review|compare|analyze|explain|summarize|what|why|how|difference)\b"
+    r"\b(review|compare|analyze|explain|what|why|how|difference|"
+    r"对比|分析|解释|如何|为什么|什么)\b"
 )
 _ORCH_TOKENS = re.compile(
     r"\b(orchestrate|coordinate|multi-agent|workflow|pipeline|dag)\b"
@@ -240,21 +271,31 @@ _ORCH_TOKENS = re.compile(
 
 
 def _infer_capability(prompt: str) -> str:
-    """Naive keyword-based capability inference.
+    """Better heuristic: detect capability from prompt keywords.
 
-    Capabilities we know exist (from workers):
-      code_generate, code_execute, reasoning, general,
-      multi_agent_orchestration, workflow_dag_generation, long_context
+    Returns one of: 'long_context', 'code_generate', 'code_execute',
+                    'reasoning', 'multi_agent_orchestration'.
     """
     p = prompt.lower()
-    if _EXEC_TOKENS.search(p) and _CODE_TOKENS.search(p):
-        return "code_execute"
+    # Long context signals
+    if _LONG_CONTEXT_TOKENS.search(p):
+        return "long_context"
+    # Math/algorithm (MimoCode scores high in code_generate for math)
+    if _MATH_TOKENS.search(p):
+        return "code_generate"
+    # Code generation (specific)
     if _CODE_TOKENS.search(p):
         return "code_generate"
-    if _REASON_TOKENS.search(p):
-        return "reasoning"
+    # Code execution
+    if _EXEC_TOKENS.search(p):
+        return "code_execute"
+    # Orchestration signals
     if _ORCH_TOKENS.search(p):
         return "multi_agent_orchestration"
+    # Analysis / comparison / explanation
+    if _REASON_TOKENS.search(p):
+        return "reasoning"
+    # Default
     return "reasoning"
 
 
