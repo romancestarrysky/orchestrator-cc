@@ -24,10 +24,10 @@ class OpenClawWorker:
     name = "openclaw"
     capabilities = {"code_generate", "reasoning", "long_context"}
     profile = WorkerProfile(
-        strengths={"code_generate": 0.75, "reasoning": 0.85, "long_context": 0.90},
+        strengths={"code_generate": 0.65, "reasoning": 0.85, "long_context": 0.95},
         cost_tier="cheap",
         latency_tier="medium",
-        best_for=["long-context analysis", "cross-domain reasoning"],
+        best_for=["long-context analysis", "document summarization", "cross-domain reasoning"],
         model="agnes-various",
     )
 

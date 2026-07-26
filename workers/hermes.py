@@ -19,10 +19,10 @@ class HermesWorker:
     name = "hermes"
     capabilities = {"code_generate", "reasoning", "long_context"}
     profile = WorkerProfile(
-        strengths={"code_generate": 0.70, "reasoning": 0.75, "long_context": 0.80},
+        strengths={"code_generate": 0.72, "reasoning": 0.82, "long_context": 0.78},
         cost_tier="medium",
         latency_tier="medium",
-        best_for=["balanced tasks", "conversational analysis"],
+        best_for=["general-purpose tasks", "conversational analysis"],
         model="gpt-4.1",
     )
 

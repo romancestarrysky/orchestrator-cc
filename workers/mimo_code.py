@@ -16,10 +16,10 @@ class MimoCodeWorker:
     name = "mimo_code"
     capabilities = {"code_generate", "reasoning"}
     profile = WorkerProfile(
-        strengths={"code_generate": 0.90, "reasoning": 0.78, "long_context": 0.55},
+        strengths={"code_generate": 0.95, "reasoning": 0.70, "long_context": 0.50},
         cost_tier="cheap",
         latency_tier="fast",
-        best_for=["mathematical code", "algorithmic problems"],
+        best_for=["mathematical code", "algorithmic problems", "complex algorithms"],
         model="mimo-7b",
     )
 

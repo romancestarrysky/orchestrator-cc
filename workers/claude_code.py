@@ -14,10 +14,10 @@ class ClaudeCodeWorker:
     name = "claude_code"
     capabilities = {"code_generate", "reasoning", "long_context"}
     profile = WorkerProfile(
-        strengths={"code_generate": 0.95, "reasoning": 0.95, "long_context": 0.95},
+        strengths={"code_generate": 0.78, "reasoning": 0.86, "long_context": 0.80},
         cost_tier="expensive",
         latency_tier="medium",
-        best_for=["complex reasoning", "long-context code review"],
+        best_for=["complex reasoning", "long-context code review", "balanced general tasks"],
         model="claude-opus-4.5",
     )
 
