@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>orchestrator-cc</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <h1>orchestrator-cc</h1>
+  </header>
+
+  <section id="submit-pane">
+    <form id="run-form">
+      <textarea id="prompt" placeholder="Describe your task..." rows="3"></textarea>
+      <div class="controls">
+        <label><input type="checkbox" id="hardcoded"> Hardcoded DAG</label>
+        <label>Max retries: <input type="number" id="max-retries" value="2" min="0" max="5"></label>
+        <button type="submit">Submit</button>
+      </div>
+    </form>
+  </section>
+
+  <section id="recent-runs">
+    <h2>Recent runs</h2>
+    <ul id="recent-runs-list"></ul>
+  </section>
+
+  <section id="active-runs">
+    <h2>Active runs</h2>
+    <div id="tabs"></div>
+  </section>
+
+  <section id="run-detail" hidden>
+    <h2>Run <span id="run-id"></span></h2>
+    <div id="dag"></div>
+    <div id="node-detail"></div>
+  </section>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

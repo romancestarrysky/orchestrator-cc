@@ -1,0 +1,18 @@
+/* web/static/style.css — minimal plain CSS */
+body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; margin: 0; padding: 1rem; background: #f7f7f8; color: #1f1f23; }
+header h1 { margin: 0; font-size: 1.4rem; }
+section { margin: 1rem 0; padding: 1rem; background: white; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.05); }
+textarea { width: 100%; font-family: inherit; font-size: 1rem; padding: 0.5rem; border: 1px solid #ccc; border-radius: 4px; }
+.controls { margin-top: 0.5rem; display: flex; gap: 1rem; align-items: center; }
+button { padding: 0.4rem 1rem; background: #2c5cff; color: white; border: 0; border-radius: 4px; cursor: pointer; }
+#recent-runs-list { list-style: none; padding: 0; }
+#recent-runs-list li { padding: 0.3rem 0; border-bottom: 1px solid #eee; }
+.dag-node { display: inline-block; padding: 0.5rem 0.8rem; margin: 0.3rem; border: 2px solid #ccc; border-radius: 6px; cursor: pointer; background: #fff; }
+.dag-node.status-running { border-color: #2c5cff; background: #e8efff; }
+.dag-node.status-completed { border-color: #15a35a; background: #e8f5ec; }
+.dag-node.status-failed { border-color: #d63838; background: #fbe8e8; }
+.node-id { font-weight: bold; }
+.node-cap { color: #666; font-size: 0.85rem; margin-left: 0.3rem; }
+.node-worker { color: #2c5cff; font-size: 0.85rem; margin-left: 0.3rem; }
+.arrow { display: inline-block; margin: 0 0.3rem; color: #999; }
+#node-detail pre { background: #f5f5f7; padding: 0.5rem; border-radius: 4px; overflow-x: auto; max-height: 400px; }
