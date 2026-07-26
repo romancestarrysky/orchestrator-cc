@@ -1,6 +1,10 @@
-"""FastAPI application for orchestrator-cc Web UI."""
+"""FastAPI application for orchestrator-cc Web UI.
+
+Slack-style chat: a /api/channels REST surface + /ws/channels/{name}
+WebSocket replaces the previous DAG-based /api/runs + /ws/runs/{id}.
+"""
 from __future__ import annotations
-import asyncio
+
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -23,33 +27,56 @@ def get_event_bus() -> EventBus:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Initialize event bus on startup
     get_event_bus()
     yield
-    # No teardown needed for now
 
 
 def create_app() -> FastAPI:
+    """Build the FastAPI app and wire the chat backend.
+
+    Registers the channels router, workers router, and chat WebSocket.
+    Wires the ChannelManager's publisher to the process-wide EventBus so
+    message.posted / agent.thinking / discussion.ended events reach all
+    connected WebSocket clients.
+    """
     app = FastAPI(
         title="orchestrator-cc Web UI",
-        version="0.1.0",
+        version="0.2.0",
         lifespan=lifespan,
     )
 
-    # Static files
     static_dir = Path(__file__).parent / "static"
-    app.mount("/static", StaticFiles(directory=static_dir), name="static")
+    if static_dir.exists():
+        app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
-    # Routes
-    from web.routes import runs, workers, ws
-    app.include_router(runs.router)
+    # Routes — note: no /api/runs router in chat mode (DAG removed).
+    from web.routes import channels, workers, ws
+    app.include_router(channels.router)
     app.include_router(workers.router)
     app.include_router(ws.router)
 
     @app.get("/")
     async def index():
         from fastapi.responses import FileResponse
-        return FileResponse(Path(__file__).parent / "templates" / "index.html")
+        template = Path(__file__).parent / "templates" / "index.html"
+        if not template.exists():
+            # Frontend rewrite is a separate task; degrade gracefully.
+            from fastapi.responses import JSONResponse
+            return JSONResponse({
+                "name": "orchestrator-cc",
+                "version": "0.2.0",
+                "ui": "pending — backend only",
+            })
+        return FileResponse(template)
+
+    # Wire the chat manager's publisher to the EventBus via the threadsafe
+    # wrapper exposed by ws.py. This runs once per create_app() call so
+    # each TestClient gets fresh wiring.
+    from web.chat import get_manager
+    from web.routes.ws import publish_threadsafe
+
+    manager = get_manager()
+    manager.set_publisher(publish_threadsafe)
 
     return app
 
