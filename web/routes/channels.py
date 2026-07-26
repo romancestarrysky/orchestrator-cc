@@ -14,6 +14,33 @@ from pydantic import BaseModel
 from web.chat import ChannelManager, get_manager
 from workers.base import SubTask
 
+# Per-worker timeout based on profile.latency_tier.
+# - fast: 60s   (OpenCode, LocalPython — small local models)
+# - medium: 180s (Hermes, ClaudeCode warm)
+# - slow: 300s  (ClaudeCode cold start, MimoCode model loading, OpenClaw provider setup)
+# - default: 180s
+_LATENCY_TIMEOUT = {"fast": 60, "medium": 180, "slow": 300}
+
+
+def _timeout_for(worker) -> int:
+    """Return per-worker timeout in seconds based on profile.latency_tier."""
+    p = getattr(worker, "profile", None)
+    if p is None:
+        return 180  # default
+    return _LATENCY_TIMEOUT.get(p.latency_tier, 180)
+
+
+async def _health_check_async(worker) -> bool:
+    """Run a worker's health_check(). Returns True if healthy.
+
+    Any exception is treated as unhealthy (don't gate on transient errors).
+    """
+    try:
+        status = await worker.health_check()
+        return bool(status.healthy)
+    except Exception:
+        return False
+
 
 # Use the threadsafe publisher in ws.py — wraps bus.publish() so callers
 # from any thread (request handler thread, discussion thread, etc.) work
@@ -111,11 +138,12 @@ async def _run_discussion_async(user_msg_id: str, prompt: str) -> None:
     """The multi-agent discussion driver.
 
     1. Infer a capability from the prompt.
-    2. Pick the BEST worker for that capability via profile.strengths
-       (vs first-match priority in CapabilityRouter).
-    3. Run the worker, post the response.
-    4. If the response contains @mentions, chain to the first mentioned
-       worker; stop when no more @mentions or max_rounds reached.
+    2. Filter to healthy candidates, sorted by profile.strengths (desc).
+    3. Try the top candidate for this round with a per-worker timeout
+       (based on profile.latency_tier). On timeout/error, fall back to the
+       next-best undiscussed candidate.
+    4. If the successful response contains @mentions, chain to the first
+       mentioned worker; stop when no more @mentions or max_rounds reached.
     """
     from entrypoints.cli import build_router  # local import to avoid cycle
 
@@ -124,15 +152,12 @@ async def _run_discussion_async(user_msg_id: str, prompt: str) -> None:
 
     capability = _infer_capability(prompt)
 
-    # Profile-based selection: pick worker with highest profile.strengths
-    # score for this capability. Fall back to all workers if no exact match.
-    matching = [
+    # All candidates with capability match (or all workers if no match).
+    candidates_all = [
         w for w in capability_router.workers if capability in w.capabilities
     ]
-    if not matching:
-        candidates = capability_router.workers
-    else:
-        candidates = matching
+    if not candidates_all:
+        candidates_all = list(capability_router.workers)
 
     def _score(w) -> float:
         p = getattr(w, "profile", None)
@@ -140,7 +165,16 @@ async def _run_discussion_async(user_msg_id: str, prompt: str) -> None:
             return 0.5
         return p.strengths.get(capability, 0.5)
 
-    current_worker = max(candidates, key=_score)
+    # Sort by score descending — fallback order is the remaining tail.
+    candidates_all.sort(key=_score, reverse=True)
+
+    # Filter out unhealthy workers (health_check); if everyone is unhealthy,
+    # fall back to trying them anyway (don't gate on transient errors).
+    healthy: list = []
+    for w in candidates_all:
+        if await _health_check_async(w):
+            healthy.append(w)
+    candidates = healthy if healthy else candidates_all
 
     max_rounds = 3
     rounds_completed = 0
@@ -160,7 +194,12 @@ async def _run_discussion_async(user_msg_id: str, prompt: str) -> None:
     )
 
     for round_num in range(max_rounds + 1):
-        if current_worker.name in discussed:
+        # Pick the highest-scoring undiscussed candidate.
+        current_worker = next(
+            (w for w in candidates if w.name not in discussed),
+            None,
+        )
+        if current_worker is None:
             break
         discussed.add(current_worker.name)
 
@@ -183,33 +222,70 @@ async def _run_discussion_async(user_msg_id: str, prompt: str) -> None:
             context_lines.insert(0, system_note)
         context = "\n".join(context_lines)
 
-        task = SubTask(
-            id=f"chat-{round_num}",
-            capability_required=capability,
-            prompt=context,
-            timeout_sec=120,
-        )
-
-        try:
-            result = await current_worker.execute(task)
-        except Exception as e:
-            manager.post(
-                "general",
-                _display_name(current_worker.name),
-                f"(error: {e})",
-                reply_to=user_msg_id,
+        # Try this worker; on failure (timeout/error), fall back to the next
+        # best undiscussed candidate within this round. Don't mark failed
+        # workers as 'discussed' — they'd never be retried in later rounds.
+        tried_names: list[str] = []
+        result = None
+        tried_worker = current_worker
+        while True:
+            timeout_sec = _timeout_for(tried_worker)
+            task = SubTask(
+                id=f"chat-{round_num}-{tried_worker.name}",
+                capability_required=capability,
+                prompt=context,
+                timeout_sec=timeout_sec,
             )
+
+            try:
+                result = await tried_worker.execute(task)
+            except Exception as e:
+                err_text = f"error: {e}"
+                result = None
+            else:
+                if result.success:
+                    break
+                err_text = result.error or "unknown error"
+                result = None
+
+            tried_names.append(tried_worker.name)
+            next_worker = next(
+                (
+                    w for w in candidates
+                    if w.name not in discussed and w.name not in tried_names
+                ),
+                None,
+            )
+            if next_worker is None:
+                # No more candidates for this round; record a failure post
+                # attributed to the last tried worker.
+                manager.post(
+                    "general",
+                    _display_name(tried_worker.name),
+                    f"(failed: {err_text})",
+                    reply_to=user_msg_id,
+                )
+                current_worker = tried_worker
+                result = None
+                break
+
+            _publish("general", {
+                "type": "agent.thinking",
+                "channel": "general",
+                "data": {
+                    "agent": _display_name(next_worker.name),
+                    "round": round_num,
+                    "capability": capability,
+                    "fallback_from": _display_name(tried_worker.name),
+                },
+            })
+            tried_worker = next_worker
+
+        if result is None or not result.success:
+            # All fallbacks exhausted for this round; move on.
             break
 
-        if not result.success:
-            manager.post(
-                "general",
-                _display_name(current_worker.name),
-                f"(failed: {result.error or 'unknown error'})",
-                reply_to=user_msg_id,
-            )
-            break
-
+        current_worker = tried_worker
         agent_msg = manager.post(
             "general",
             _display_name(current_worker.name),

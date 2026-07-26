@@ -168,3 +168,42 @@ def test_profile_aware_selection_prefers_specialist():
     by_score = sorted(candidates, key=score, reverse=True)
     assert best == by_score[0]
     assert score(best) >= 0.5  # at least neutral fallback
+
+
+def test_timeout_for_uses_latency_tier():
+    """_timeout_for maps profile.latency_tier to per-worker timeout."""
+    from web.routes.channels import _timeout_for
+    from workers.base import WorkerProfile
+
+    class FastWorker:
+        profile = WorkerProfile(
+            strengths={"code_generate": 0.5}, cost_tier="free",
+            latency_tier="fast", best_for=[], model="x",
+        )
+
+    class MediumWorker:
+        profile = WorkerProfile(
+            strengths={"code_generate": 0.5}, cost_tier="cheap",
+            latency_tier="medium", best_for=[], model="x",
+        )
+
+    class SlowWorker:
+        profile = WorkerProfile(
+            strengths={"code_generate": 0.5}, cost_tier="expensive",
+            latency_tier="slow", best_for=[], model="x",
+        )
+
+    class NoProfile:
+        pass
+
+    class UnknownTier:
+        profile = WorkerProfile(
+            strengths={"code_generate": 0.5}, cost_tier="medium",
+            latency_tier="rocket", best_for=[], model="x",
+        )
+
+    assert _timeout_for(FastWorker()) == 60
+    assert _timeout_for(MediumWorker()) == 180
+    assert _timeout_for(SlowWorker()) == 300
+    assert _timeout_for(NoProfile()) == 180  # default
+    assert _timeout_for(UnknownTier()) == 180  # unknown tier → default
