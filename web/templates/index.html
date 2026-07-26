@@ -6,37 +6,30 @@
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <header>
-    <h1>orchestrator-cc</h1>
-  </header>
+  <div id="app">
+    <aside id="sidebar">
+      <header>
+        <h1>orchestrator-cc</h1>
+        <div class="subtitle">Multi-agent chat</div>
+      </header>
+      <nav>
+        <div class="nav-section-label">Channels</div>
+        <ul id="channel-list"></ul>
+      </nav>
+    </aside>
 
-  <section id="submit-pane">
-    <form id="run-form">
-      <textarea id="prompt" placeholder="Describe your task..." rows="3"></textarea>
-      <div class="controls">
-        <label><input type="checkbox" id="hardcoded"> Hardcoded DAG</label>
-        <label>Max retries: <input type="number" id="max-retries" value="2" min="0" max="5"></label>
-        <button type="submit">Submit</button>
-      </div>
-    </form>
-  </section>
-
-  <section id="recent-runs">
-    <h2>Recent runs</h2>
-    <ul id="recent-runs-list"></ul>
-  </section>
-
-  <section id="active-runs">
-    <h2>Active runs</h2>
-    <div id="tabs"></div>
-  </section>
-
-  <section id="run-detail" hidden>
-    <h2>Run <span id="run-id"></span></h2>
-    <div id="dag"></div>
-    <div id="node-detail"></div>
-  </section>
-
+    <main id="main">
+      <header id="channel-header">
+        <h2 id="current-channel-name"># general</h2>
+        <div id="current-channel-meta"></div>
+      </header>
+      <div id="messages"></div>
+      <form id="composer">
+        <textarea id="composer-input" placeholder="Message # general" rows="1"></textarea>
+        <button type="submit">Send</button>
+      </form>
+    </main>
+  </div>
   <script src="/static/app.js"></script>
 </body>
 </html>
