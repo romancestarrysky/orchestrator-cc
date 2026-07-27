@@ -54,17 +54,31 @@ class HermesWorker:
                 error=f"hermes CLI not found: {e}",
             )
 
+        stdout_data = stdout.decode(errors="replace").strip()
+        stderr_data = stderr.decode(errors="replace").strip()
+
         if proc.returncode != 0:
             return WorkerResult(
                 success=False,
                 output="",
-                error=f"hermes exit {proc.returncode}: {stderr.decode(errors='replace')}",
+                error=f"hermes exit {proc.returncode}: {stderr_data[:500]}",
             )
+
+        # Strip "Warning:" prefixed lines from stdout — these are stderr leaks
+        # (some CLIs write warnings to stdout by mistake). Keep everything
+        # else; if the entire response was warnings, fall back to a sentinel
+        # so callers don't get an empty output.
+        output = stdout_data
+        if stderr_data and "warning" in stderr_data.lower():
+            lines = output.split("\n")
+            filtered = [l for l in lines if not l.lower().startswith("warning:")]
+            output = "\n".join(filtered).strip()
 
         return WorkerResult(
             success=True,
-            output=stdout.decode(errors="replace"),
-            metadata={"returncode": proc.returncode, "hermes_cli": self.hermes_cli},
+            output=output or "(no output)",
+            metadata={"returncode": proc.returncode, "hermes_cli": self.hermes_cli,
+                      "had_stderr": bool(stderr_data)},
         )
 
     async def health_check(self) -> HealthStatus:
