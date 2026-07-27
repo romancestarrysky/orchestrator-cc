@@ -60,19 +60,33 @@ class ClaudeCodeWorker:
         )
 
     async def health_check(self) -> HealthStatus:
+        """Verify the `claude` binary exists AND runs.
+
+        We use `claude --version` instead of `which claude` because:
+        - `which` only proves the file is on PATH; `claude --version` proves
+          the binary actually executes (catches broken shebang / corrupt install).
+        - `--version` is a no-API-call check, so it doesn't burn Anthropic credits.
+
+        If `--version` succeeds but a real prompt fails (e.g. expired API
+        key), execute() will surface that error and the discussion loop
+        will fall back to the next-best candidate.
+        """
         try:
             proc = await asyncio.create_subprocess_exec(
-                "which",
                 "claude",
+                "--version",
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            await proc.communicate()
+            stdout, stderr = await asyncio.wait_for(
+                proc.communicate(), timeout=10,
+            )
             if proc.returncode == 0:
                 return HealthStatus(healthy=True)
-            return HealthStatus(healthy=False, detail="`claude` not on PATH")
-        except (OSError, asyncio.SubprocessError) as e:
-            return HealthStatus(healthy=False, detail=str(e))
+            err_tail = stderr.decode(errors="replace").strip()[-200:]
+            return HealthStatus(healthy=False, detail=f"claude --version failed: {err_tail}")
+        except (OSError, asyncio.SubprocessError, asyncio.TimeoutError) as e:
+            return HealthStatus(healthy=False, detail=f"claude probe error: {e}")
 
 
 # Verify it satisfies the Protocol at import time (defensive)
