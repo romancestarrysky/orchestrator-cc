@@ -7,3 +7,9 @@ __pycache__/
 .coverage
 .pytest_cache/
 coze-studio-fork/
+.omc/
+.mimocode/
+*.egg-info/
+dist/
+build/
+verify_phase6_e2e.py
