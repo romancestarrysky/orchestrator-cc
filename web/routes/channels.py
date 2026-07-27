@@ -195,7 +195,7 @@ async def _run_discussion_async(user_msg_id: str, prompt: str) -> None:
         ):
             route_result = await openfugu.route(
                 prompt=prompt,
-                candidates=[w.name for w in candidates],
+                candidates=candidates,
                 timeout_sec=15,
             )
             if route_result.success:

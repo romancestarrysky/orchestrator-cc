@@ -87,21 +87,26 @@ class OpenFuguWorker:
     async def route(
         self,
         prompt: str,
-        candidates: list[str],
+        candidates: list,
         timeout_sec: int = 30,
     ) -> WorkerResult:
         """Ask OpenFugu TRINITY to pick the best agent for the prompt.
 
         Uses OpenFugu's multi-agent router as an LLM-based smart router:
-        given the user prompt and a list of candidate agent names, it returns
-        ONE chosen agent name. Falls back to a parse-side validation against
-        the candidate list; if the model's answer isn't a known candidate, the
-        call reports failure so the caller can fall back to profile scoring.
+        given the user prompt and a list of candidate workers, it returns
+        ONE chosen agent name. The routing prompt includes each candidate's
+        top-2 strengths so the model can pick based on specialty instead of
+        just naming convention.
+
+        Falls back to a parse-side validation against the candidate list;
+        if the model's answer isn't a known candidate, the call reports
+        failure so the caller can fall back to profile scoring.
 
         Args:
             prompt: The user prompt to route.
-            candidates: Worker names to choose from (e.g. ['claude_code',
-                'hermes', 'opencode']).
+            candidates: List of Worker objects (not names) so we can read
+                each worker's profile.strengths and surface specialties
+                in the routing prompt.
             timeout_sec: HTTP timeout for the OpenFugu request.
 
         Returns:
@@ -115,12 +120,42 @@ class OpenFuguWorker:
                 error="no candidates provided to route()",
             )
 
+        # Normalize to worker.name list — accept either Worker objects or
+        # bare name strings for backward compatibility with older callers.
+        candidate_names: list[str] = []
+        for c in candidates:
+            if hasattr(c, "name"):
+                candidate_names.append(c.name)
+            else:
+                candidate_names.append(str(c))
+
+        # Build specialty descriptions from each candidate's profile so the
+        # LLM-based router can pick based on capability, not just naming.
+        # We pull the top-2 strengths from each worker's profile.strengths.
+        candidate_workers = [c for c in candidates if hasattr(c, "profile")]
+        specialty_lines: list[str] = []
+        for w in candidate_workers:
+            p = getattr(w, "profile", None)
+            if p is None:
+                specialty_lines.append(f"- {w.name}")
+                continue
+            top = sorted(p.strengths.items(), key=lambda x: -x[1])[:2]
+            desc = ", ".join(f"{cap}={score:.2f}" for cap, score in top)
+            specialty_lines.append(f"- {w.name}: best at {desc}")
+        specialty_block = (
+            "\n".join(specialty_lines)
+            if specialty_lines
+            else ", ".join(candidate_names)
+        )
+
         routing_prompt = (
-            f"User request:\n\n{prompt}\n\n"
-            f"Available agents (pick EXACTLY ONE): "
-            f"{', '.join(candidates)}\n\n"
-            f"Reply with ONLY the agent name, no explanation or punctuation. "
-            f"For example: {candidates[0]}"
+            f"You are a router for a multi-agent system. Given the user "
+            f"request, pick the SINGLE best agent to handle it.\n\n"
+            f"User request:\n{prompt}\n\n"
+            f"Available agents and their specialties:\n{specialty_block}\n\n"
+            f"Reply with ONLY the agent name from the list above. "
+            f"No explanation, no punctuation, just the name. "
+            f"Example: {candidate_names[0]}"
         )
 
         try:
@@ -166,7 +201,7 @@ class OpenFuguWorker:
         first_token = first_token.rstrip("`'\",.;:!?")
         # Case-insensitive match against candidates.
         chosen = next(
-            (c for c in candidates if c.lower() == first_token.lower()),
+            (c for c in candidate_names if c.lower() == first_token.lower()),
             None,
         )
         if chosen is None:
@@ -183,7 +218,7 @@ class OpenFuguWorker:
                 "router": "openfugu",
                 "raw_response": content,
                 "model": data.get("model", self.model),
-                "candidates": list(candidates),
+                "candidates": list(candidate_names),
             },
         )
 
