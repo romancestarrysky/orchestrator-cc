@@ -177,35 +177,51 @@ async def _run_discussion_async(user_msg_id: str, prompt: str) -> None:
     candidates = healthy if healthy else candidates_all
 
     # ------------------------------------------------------------------ #
-    # OpenFugu LLM-based router (primary) → profile scoring (fallback).
-    # We try OpenFugu first; if it's down / misroutes / times out, we
-    # degrade gracefully to the existing profile-score selection. The
-    # `router` field in agent.thinking events signals which path was taken.
+    # Routing precedence (highest to lowest):
+    #   1. Explicit @mention in the user prompt (NEW)
+    #   2. OpenFugu LLM-based router (when healthy)
+    #   3. Profile scoring fallback
+    # The `router` field in agent.thinking events signals which path won.
     # ------------------------------------------------------------------ #
     chosen_by_router: str | None = None
-    try:
-        from workers.openfugu import OpenFuguWorker
+    chosen_by_mention: str | None = None  # display name, for telemetry
 
-        openfugu = OpenFuguWorker()
-        # Only attempt OpenFugu routing when the server is configured AND
-        # we have a non-empty candidate pool.
-        if (
-            getattr(openfugu, "base_url", None)
-            and candidates
-        ):
-            route_result = await openfugu.route(
-                prompt=prompt,
-                candidates=candidates,
-                timeout_sec=15,
-            )
-            if route_result.success:
-                pick_name = route_result.output.strip()
-                if any(w.name == pick_name for w in candidates):
-                    chosen_by_router = pick_name
-    except Exception:
-        # Any failure (server down, HTTPError, parse miss, import error)
-        # → silently fall back to profile-based selection below.
-        chosen_by_router = None
+    # Precedence 1: @mention. If the user explicitly @-mentioned a worker
+    # that exists in the candidate pool, honor that intent and skip OpenFugu
+    # entirely. Falls through to OpenFugu if no @mention (or @mention is
+    # to a worker outside the candidate pool — e.g. an unhealthy one).
+    for mention in parse_mentions(prompt):
+        worker_key = _worker_name_key(mention)
+        if any(w.name == worker_key for w in candidates):
+            chosen_by_router = worker_key
+            chosen_by_mention = mention
+            break
+
+    if chosen_by_router is None:
+        # Precedence 2: OpenFugu LLM router.
+        try:
+            from workers.openfugu import OpenFuguWorker
+
+            openfugu = OpenFuguWorker()
+            # Only attempt OpenFugu routing when the server is configured AND
+            # we have a non-empty candidate pool.
+            if (
+                getattr(openfugu, "base_url", None)
+                and candidates
+            ):
+                route_result = await openfugu.route(
+                    prompt=prompt,
+                    candidates=candidates,
+                    timeout_sec=15,
+                )
+                if route_result.success:
+                    pick_name = route_result.output.strip()
+                    if any(w.name == pick_name for w in candidates):
+                        chosen_by_router = pick_name
+        except Exception:
+            # Any failure (server down, HTTPError, parse miss, import error)
+            # → silently fall back to profile-based selection below.
+            chosen_by_router = None
 
     max_rounds = 3
     rounds_completed = 0
@@ -248,10 +264,11 @@ async def _run_discussion_async(user_msg_id: str, prompt: str) -> None:
         discussed.add(current_worker.name)
 
         # Record which router picked this worker so the UI / log shows
-        # whether OpenFugu or profile-scoring made the call.
-        router_source = "openfugu" if (
-            round_num == 0 and chosen_by_router == current_worker.name
-        ) else "profile_fallback"
+        # whether @mention, OpenFugu, or profile-scoring made the call.
+        if round_num == 0 and chosen_by_router == current_worker.name:
+            router_source = "mention" if chosen_by_mention else "openfugu"
+        else:
+            router_source = "profile_fallback"
 
         _publish("general", {
             "type": "agent.thinking",
