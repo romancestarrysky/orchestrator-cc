@@ -63,6 +63,10 @@ router = APIRouter(prefix="/api/channels", tags=["channels"])
 class PostMessageRequest(BaseModel):
     content: str
     reply_to: str | None = None
+    # 'auto' = use IntentClassifier (default); explicit values skip classification
+    # (M2+ will route accordingly; M1 only honors 'single' and treats the rest
+    # as 'auto' for backward compatibility).
+    collab_mode: str | None = None
 
 
 class PostMessageResponse(BaseModel):
@@ -107,10 +111,11 @@ async def post_message(name: str, req: PostMessageRequest):
         # Run the discussion in a background thread. We don't await it —
         # the response returns immediately, and the discussion events
         # stream to subscribers via the EventBus.
+        collab_mode = req.collab_mode if req.collab_mode and req.collab_mode != "auto" else None
         thread_key = f"disc-{user_msg.id}"
         t = threading.Thread(
             target=_run_discussion_safe,
-            args=(user_msg.id, req.content),
+            args=(user_msg.id, req.content, collab_mode),
             daemon=True,
             name=thread_key,
         )
@@ -125,16 +130,22 @@ async def post_message(name: str, req: PostMessageRequest):
 # --------------------------------------------------------------------- #
 
 
-def _run_discussion_safe(user_msg_id: str, prompt: str) -> None:
+def _run_discussion_safe(
+    user_msg_id: str, prompt: str, collab_mode_override: str | None = None,
+) -> None:
     """Thread entry — wrap _run_discussion in its own asyncio loop."""
     try:
-        asyncio.run(_run_discussion_async(user_msg_id, prompt))
+        asyncio.run(_run_discussion_async(user_msg_id, prompt, collab_mode_override))
     except Exception:
         # Never let an exception bubble out of the daemon thread.
         pass
 
 
-async def _run_discussion_async(user_msg_id: str, prompt: str) -> None:
+async def _run_discussion_async(
+    user_msg_id: str,
+    prompt: str,
+    collab_mode_override: str | None = None,
+) -> None:
     """The multi-agent discussion driver.
 
     1. Infer a capability from the prompt.
@@ -146,11 +157,43 @@ async def _run_discussion_async(user_msg_id: str, prompt: str) -> None:
        mentioned worker; stop when no more @mentions or max_rounds reached.
     """
     from entrypoints.cli import build_router  # local import to avoid cycle
+    from web.intent import IntentClassifier, _keyword_fallback
 
     manager = get_manager()
     capability_router = build_router()
 
-    capability = _infer_capability(prompt)
+    # Classify intent via LLM (falls back to keyword matching on Ollama failure).
+    recent_msgs = [
+        {'author': m.author, 'content': m.content}
+        for m in manager.history('general', limit=3)
+    ]
+    try:
+        intent = await IntentClassifier().classify(prompt, recent_msgs)
+    except Exception:
+        # If classification itself raises, use the keyword fallback directly.
+        intent = _keyword_fallback(prompt)
+
+    # Emit intent.classified event so UI can show 'intent detected: ...'
+    # before any agent.thinking event.
+    _publish("general", {
+        "type": "intent.classified",
+        "channel": "general",
+        "data": {
+            "capability": intent.capability,
+            "complexity": intent.complexity,
+            "collaboration_mode": intent.collaboration_mode,
+            "reasoning": intent.reasoning,
+            "confidence": intent.confidence,
+        },
+    })
+
+    # M1: only 'single' mode is supported. M2-M3 will switch on
+    # intent.collaboration_mode and use CollaborationDriver.
+    collab_mode = collab_mode_override or intent.collaboration_mode
+    if collab_mode != "single":
+        collab_mode = "single"
+
+    capability = intent.capability
 
     # All candidates with capability match (or all workers if no match).
     candidates_all = [

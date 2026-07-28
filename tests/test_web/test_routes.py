@@ -81,6 +81,71 @@ def test_unknown_mentions_ignored(client):
     assert "NotAWorker" not in msg["mentions"]
 
 
+def test_post_message_emits_intent_classified_event(client, monkeypatch):
+    """After user posts, backend should emit intent.classified before agent.thinking."""
+    import threading
+    from web.intent import Intent, IntentClassifier
+
+    # Capture events by replacing the publish helper used inside the
+    # discussion driver (same pattern as test_openfugu_router_used_when_available).
+    from web.routes import channels as channels_module
+
+    captured: list[dict] = []
+
+    def capturing_publish(channel: str, event: dict) -> None:
+        captured.append({"channel": channel, **event})
+
+    monkeypatch.setattr(channels_module, "_publish", capturing_publish)
+
+    # Mock IntentClassifier.classify to return a known Intent.
+    async def fake_classify(self, prompt, recent_messages=None):
+        return Intent(
+            capability='reasoning',
+            complexity=4,
+            collaboration_mode='best_of',
+            reasoning='comparison task',
+            confidence=0.9,
+        )
+
+    monkeypatch.setattr(IntentClassifier, 'classify', fake_classify)
+
+    # Mock all worker execute() so the discussion completes quickly without
+    # touching real CLIs. (Avoids the pre-existing OpenFugu test isolation
+    # hang — workers rebuild inside _run_discussion_async.)
+    async def fake_execute(self, task):
+        from workers.base import WorkerResult
+        return WorkerResult(success=True, output=f"response from {self.name}", metadata={})
+
+    # Patch a representative worker class so at least the picked worker exits.
+    from workers.claude_code import ClaudeCodeWorker
+    monkeypatch.setattr(ClaudeCodeWorker, "execute", fake_execute)
+
+    r = client.post(
+        "/api/channels/general/messages",
+        json={"content": "compare X and Y"},
+    )
+    assert r.status_code == 201
+
+    # Wait briefly for the discussion thread to publish events.
+    deadline = 2.0
+    step = 0.02
+    waited = 0.0
+    while waited < deadline:
+        if any(c.get("type") == "intent.classified" for c in captured):
+            break
+        threading.Event().wait(step)
+        waited += step
+
+    types = [c.get("type") for c in captured]
+    assert "intent.classified" in types, (
+        f"expected intent.classified event, got types={types}"
+    )
+    intent_events = [c for c in captured if c.get("type") == "intent.classified"]
+    assert len(intent_events) >= 1
+    assert intent_events[0]["data"]["capability"] == "reasoning"
+    assert intent_events[0]["data"]["collaboration_mode"] == "best_of"
+
+
 def test_404_for_unknown_channel(client):
     r = client.post(
         "/api/channels/nonexistent/messages",
