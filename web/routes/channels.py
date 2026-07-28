@@ -11,7 +11,7 @@ import threading
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from web.chat import ChannelManager, get_manager
+from web.chat import ChannelManager, get_manager, parse_mentions
 from workers.base import SubTask
 
 # Per-worker timeout based on profile.latency_tier.
